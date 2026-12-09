@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BigData — Static Asset & Tile Repository</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --surface: #171f27;
+      --surface-alt: #1e2934;
+      --border: #2b3947;
+      --text: #e6edf3;
+      --muted: #8b9bb0;
+      --accent-blue: #38bdf8;
+      --accent-green: #4ade80;
+      --accent-amber: #fbbf24;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      padding: 2rem 1.25rem 4rem;
+    }
+
+    .container {
+      max-width: 1020px;
+      margin: 0 auto;
+    }
+
+    header {
+      margin-bottom: 2.25rem;
+      padding-bottom: 1.5rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      color: var(--accent-blue);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      margin-bottom: 0.4rem;
+    }
+
+    h1 {
+      font-size: clamp(1.75rem, 3vw, 2.35rem);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 0.5rem;
+    }
+
+    .subtitle {
+      color: var(--muted);
+      max-width: 68ch;
+      font-size: 0.98rem;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 1.5rem;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.5rem;
+      transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+
+    .card:hover {
+      border-color: #3d5166;
+    }
+
+    .card-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+    }
+
+    .card-title {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-size: 1.3rem;
+      font-weight: 650;
+    }
+
+    .badge {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      padding: 0.22rem 0.6rem;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      font-weight: 500;
+    }
+
+    .badge-blue {
+      color: var(--accent-blue);
+      background: rgba(56, 189, 248, 0.12);
+      border-color: rgba(56, 189, 248, 0.3);
+    }
+
+    .badge-green {
+      color: var(--accent-green);
+      background: rgba(74, 222, 128, 0.12);
+      border-color: rgba(74, 222, 128, 0.3);
+    }
+
+    .path-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.65rem 0.9rem;
+      margin-bottom: 1.15rem;
+      font-family: var(--mono);
+      font-size: 0.84rem;
+      color: #cbd5e1;
+      overflow-x: auto;
+    }
+
+    .copy-btn {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.3rem 0.65rem;
+      font-size: 0.76rem;
+      font-family: var(--sans);
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .copy-btn:hover {
+      background: #283645;
+      border-color: #4a6178;
+    }
+
+    p {
+      color: #d2dbe4;
+      margin-bottom: 1rem;
+      font-size: 0.95rem;
+    }
+
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 0.85rem;
+      margin: 1rem 0 1.25rem;
+    }
+
+    .meta-item {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem 0.9rem;
+    }
+
+    .meta-label {
+      font-size: 0.74rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin-bottom: 0.2rem;
+    }
+
+    .meta-value {
+      font-family: var(--mono);
+      font-size: 0.88rem;
+      color: var(--text);
+    }
+
+    .section-label {
+      font-size: 0.82rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin: 1.15rem 0 0.6rem;
+    }
+
+    .folder-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin-bottom: 1.25rem;
+    }
+
+    .chip {
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: #d8e2ec;
+      padding: 0.25rem 0.65rem;
+      border-radius: 6px;
+    }
+
+    .sample-box {
+      display: grid;
+      grid-template-columns: 140px 1fr;
+      gap: 1.1rem;
+      align-items: center;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.9rem;
+      margin-bottom: 1.25rem;
+    }
+
+    .sample-box img {
+      width: 140px;
+      height: 105px;
+      object-fit: cover;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      display: block;
+    }
+
+    .sample-info code {
+      display: block;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      color: var(--accent-green);
+      word-break: break-all;
+      margin-top: 0.3rem;
+    }
+
+    .utility-note {
+      background: rgba(251, 191, 36, 0.07);
+      border: 1px solid rgba(251, 191, 36, 0.28);
+      border-radius: 8px;
+      padding: 0.85rem 1rem;
+      margin-bottom: 1.25rem;
+      font-size: 0.9rem;
+      color: #e6edf3;
+    }
+
+    .utility-note code {
+      font-family: var(--mono);
+      color: var(--accent-amber);
+      font-size: 0.86rem;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      padding-top: 0.5rem;
+      border-top: 1px solid var(--border);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      text-decoration: none;
+      font-size: 0.9rem;
+      font-weight: 550;
+      padding: 0.55rem 1rem;
+      border-radius: 8px;
+      transition: opacity 0.15s ease, transform 0.15s ease;
+    }
+
+    .btn:hover {
+      opacity: 0.9;
+      transform: translateY(-1px);
+    }
+
+    .btn-blue {
+      background: var(--accent-blue);
+      color: #082032;
+    }
+
+    .btn-green {
+      background: var(--accent-green);
+      color: #052e16;
+    }
+
+    footer {
+      margin-top: 2.5rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.84rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    @media (max-width: 600px) {
+      .sample-box {
+        grid-template-columns: 1fr;
+      }
+      .sample-box img {
+        width: 100%;
+        height: 180px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="eyebrow">blendpy.github.io / blendpy / bigdata</div>
+      <h1>BigData Asset Repository</h1>
+      <p class="subtitle">
+        Static WebP image datasets and map tiles hosted for interactive web applications under
+        <strong>vibe-web-dev</strong>.
+      </p>
+    </header>
+
+    <main class="grid">
+      <!-- Dataset 1: WorldMap DEM -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">🌍 1. WorldMap — Combined DEM Tiles</h2>
+          <span class="badge badge-blue">Zoom Levels 0–8</span>
+        </div>
+
+        <div class="path-box">
+          <span>https://blendpy.github.io/blendpy/bigdata/worldmap/dem_combined</span>
+          <button class="copy-btn" data-copy="https://blendpy.github.io/blendpy/bigdata/worldmap/dem_combined">Copy</button>
+        </div>
+
+        <p>
+          Contains a <code>leaflet_layer</code> tile pyramid of full-color WebP images depicting the
+          global Digital Elevation Model (DEM) of the Earth. Pre-rendered for fast client-side tile
+          streaming across zoom levels 0 through 8.
+        </p>
+
+        <div class="meta-grid">
+          <div class="meta-item">
+            <div class="meta-label">Layer Structure</div>
+            <div class="meta-value">leaflet_layer/</div>
+          </div>
+          <div class="meta-item">
+            <div class="meta-label">Image Format</div>
+            <div class="meta-value">WebP (Full Color DEM)</div>
+          </div>
+          <div class="meta-item">
+            <div class="meta-label">Zoom Range</div>
+            <div class="meta-value">z0 – z8</div>
+          </div>
+        </div>
+
+        <div class="actions">
+          <a class="btn btn-blue" href="https://blendpy.github.io/vibe-web-dev/worldmap/index.html" target="_blank" rel="noopener">
+            Open WorldMap App ↗
+          </a>
+        </div>
+      </section>
+
+      <!-- Dataset 2: Plants Sample -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">🌿 2. Plants — Categorized Sample Images</h2>
+          <span class="badge badge-green">13 Categories</span>
+        </div>
+
+        <div class="path-box">
+          <span>https://blendpy.github.io/blendpy/bigdata/plants/sample</span>
+          <button class="copy-btn" data-copy="https://blendpy.github.io/blendpy/bigdata/plants/sample">Copy</button>
+        </div>
+
+        <p>
+          Organized botanical image library split into 13 category directories, stored in compact
+          WebP format for fast browser loading in the plant reference application.
+        </p>
+
+        <div class="section-label">Category Folders (13)</div>
+        <div class="folder-chips">
+          <span class="chip">annual/</span>
+          <span class="chip">cactus/</span>
+          <span class="chip">conifer/</span>
+          <span class="chip">cover/</span>
+          <span class="chip">fern/</span>
+          <span class="chip">fruit/</span>
+          <span class="chip">fungus/</span>
+          <span class="chip">herb/</span>
+          <span class="chip">nut/</span>
+          <span class="chip">perennial/</span>
+          <span class="chip">shrub/</span>
+          <span class="chip">specialty/</span>
+          <span class="chip">tree/</span>
+        </div>
+
+        <div class="sample-box">
+          <img
+            src="plants/sample/fruit/fruit-calamondin-orange.webp"
+            onerror="this.onerror=null; this.src='https://blendpy.github.io/blendpy/bigdata/plants/sample/fruit/fruit-calamondin-orange.webp';"
+            alt="Example plant image: Calamondin Orange"
+            loading="lazy"
+          />
+          <div class="sample-info">
+            <strong>Example Image — Calamondin Orange</strong>
+            <code>https://blendpy.github.io/blendpy/bigdata/plants/sample/fruit/fruit-calamondin-orange.webp</code>
+          </div>
+        </div>
+
+        <div class="utility-note">
+          <strong>Build Utility:</strong> Includes <code>generate_webp_thumbnails.py</code> to convert
+          source JPEG images into WebP format and generate lightweight WebP thumbnails to minimize
+          storage footprint.
+        </div>
+
+        <div class="actions">
+          <a class="btn btn-green" href="https://blendpy.github.io/vibe-web-dev/plants/plants.html" target="_blank" rel="noopener">
+            Open Plants App ↗
+          </a>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span>Hosted on GitHub Pages — blendpy/bigdata</span>
+      <span>Format: WebP static assets</span>
+    </footer>
+  </div>
+
+  <script>
+    document.querySelectorAll('.copy-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const text = btn.getAttribute('data-copy');
+        try {
+          await navigator.clipboard.writeText(text);
+          const original = btn.textContent;
+          btn.textContent = 'Copied!';
+          setTimeout(() => (btn.textContent = original), 1500);
+        } catch {
+          btn.textContent = 'Error';
+        }
+      });
+    });
+  </script>
+</body>
+</html>
