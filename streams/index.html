@@ -11,24 +11,6 @@
   <style>
     body, html { margin: 0; padding: 0; height: 100%; overflow: hidden; }
     #map { position: absolute; inset: 0; }
-    .stream-hover-popup {
-      pointer-events: none;
-    }
-    .stream-hover-popup .maplibregl-popup-content {
-      background: rgba(15, 23, 42, 0.92);
-      color: #f8fafc;
-      padding: 6px 9px;
-      border-radius: 6px;
-      border: 1px solid rgba(6, 182, 212, 0.65);
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 11px;
-      line-height: 1.35;
-    }
-    .stream-hover-popup .maplibregl-popup-tip {
-      border-top-color: rgba(15, 23, 42, 0.92);
-      border-bottom-color: rgba(15, 23, 42, 0.92);
-    }
   </style>
 </head>
 <body class="font-sans text-slate-800">
@@ -80,7 +62,7 @@
     <div class="space-y-2 pt-1 border-t border-slate-200">
       <label class="flex items-center gap-1.5 cursor-pointer text-slate-700">
         <input id="toggle-hover" type="checkbox" checked class="rounded" />
-        <span>Highlight stream &amp; tooltip on hover</span>
+        <span>Highlight stream on hover before clicking</span>
       </label>
       <button id="btn-clear"
         class="w-full bg-slate-200 hover:bg-slate-300 text-slate-800 font-semibold py-1.5 rounded transition">
@@ -159,14 +141,6 @@
     });
 
     map.addControl(new maplibregl.NavigationControl(), 'top-right');
-
-    // Reusable floating tooltip for hovered stream
-    const hoverPopup = new maplibregl.Popup({
-      closeButton: false,
-      closeOnClick: false,
-      offset: 14,
-      className: 'stream-hover-popup'
-    });
 
     // Dynamic line width scaled by integer 'up' (UPLAND_SKM)
     const baseLineWidth = [
@@ -343,7 +317,6 @@
     }
 
     function clearHoverHighlight() {
-      hoverPopup.remove();
       if (!lastHovered) return;
       const prevLayer = `streams-hover-${lastHovered.arcId}`;
       if (map.getLayer(prevLayer)) {
@@ -352,7 +325,7 @@
       lastHovered = null;
     }
 
-    function setHoverHighlight(feat, lngLat) {
+    function setHoverHighlight(feat) {
       if (!feat) {
         clearHoverHighlight();
         return;
@@ -363,35 +336,23 @@
       const max_w = Number(feat.properties.max_w);
       const key = `${arcId}:${min_w}:${max_w}`;
 
-      if (!lastHovered || lastHovered.key !== key) {
-        if (lastHovered && lastHovered.arcId !== arcId) {
-          const prevLayer = `streams-hover-${lastHovered.arcId}`;
-          if (map.getLayer(prevLayer)) map.setFilter(prevLayer, NO_MATCH_FILTER);
-        }
+      if (lastHovered && lastHovered.key === key) return;
 
-        const hoverLayer = `streams-hover-${arcId}`;
-        if (map.getLayer(hoverLayer)) {
-          map.setFilter(hoverLayer, [
-            'all',
-            ['==', ['get', 'min_w'], min_w],
-            ['==', ['get', 'max_w'], max_w]
-          ]);
-        }
-
-        const regionLabel = ARCHIVE_BY_ID[arcId] ? ARCHIVE_BY_ID[arcId].label : arcId;
-        const upStr = Number(feat.properties.up ?? 0).toLocaleString();
-        hoverPopup.setHTML(
-          `<div style="color:#67e8f9;font-weight:700">${regionLabel}</div>` +
-          `<div>UPLAND: <b>${upStr} km&sup2;</b></div>`
-        );
-
-        lastHovered = { arcId, min_w, max_w, key };
+      if (lastHovered && lastHovered.arcId !== arcId) {
+        const prevLayer = `streams-hover-${lastHovered.arcId}`;
+        if (map.getLayer(prevLayer)) map.setFilter(prevLayer, NO_MATCH_FILTER);
       }
 
-      hoverPopup.setLngLat(lngLat);
-      if (!hoverPopup.isOpen()) {
-        hoverPopup.addTo(map);
+      const hoverLayer = `streams-hover-${arcId}`;
+      if (map.getLayer(hoverLayer)) {
+        map.setFilter(hoverLayer, [
+          'all',
+          ['==', ['get', 'min_w'], min_w],
+          ['==', ['get', 'max_w'], max_w]
+        ]);
       }
+
+      lastHovered = { arcId, min_w, max_w, key };
     }
 
     function applySelectionFilters() {
@@ -462,17 +423,13 @@
       applySelectionFilters();
     });
 
-    // Pointer cursor + optional cyan hover preview & floating tooltip
+    // Pointer cursor + optional cyan hover preview (skipped when checkbox is off)
     map.on('mousemove', (e) => {
-      const hoverHighlightEnabled = document.getElementById('toggle-hover').checked;
+      if (!document.getElementById('toggle-hover').checked) return;
+
       const feat = findNearestStream(e.point, HOVER_TOLERANCE_PX);
       map.getCanvas().style.cursor = feat ? 'pointer' : '';
-
-      if (hoverHighlightEnabled) {
-        setHoverHighlight(feat, e.lngLat);
-      } else {
-        clearHoverHighlight();
-      }
+      setHoverHighlight(feat);
     });
 
     map.getCanvas().addEventListener('mouseleave', () => {
@@ -503,7 +460,10 @@
     });
 
     document.getElementById('toggle-hover').addEventListener('change', (e) => {
-      if (!e.target.checked) clearHoverHighlight();
+      if (!e.target.checked) {
+        clearHoverHighlight();
+        map.getCanvas().style.cursor = '';
+      }
     });
 
     document.getElementById('btn-clear').addEventListener('click', () => {
