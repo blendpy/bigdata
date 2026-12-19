@@ -11,6 +11,24 @@
   <style>
     body, html { margin: 0; padding: 0; height: 100%; overflow: hidden; }
     #map { position: absolute; inset: 0; }
+    .stream-hover-popup {
+      pointer-events: none;
+    }
+    .stream-hover-popup .maplibregl-popup-content {
+      background: rgba(15, 23, 42, 0.92);
+      color: #f8fafc;
+      padding: 6px 9px;
+      border-radius: 6px;
+      border: 1px solid rgba(6, 182, 212, 0.65);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.35;
+    }
+    .stream-hover-popup .maplibregl-popup-tip {
+      border-top-color: rgba(15, 23, 42, 0.92);
+      border-bottom-color: rgba(15, 23, 42, 0.92);
+    }
   </style>
 </head>
 <body class="font-sans text-slate-800">
@@ -41,8 +59,9 @@
         </button>
       </div>
       <div class="mt-1.5 flex items-center gap-3 text-[11px] text-slate-600">
-        <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-500"></span>Watershed (Up)</span>
+        <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-full bg-amber-500"></span>Watershed</span>
         <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-full bg-rose-500"></span>Downstream</span>
+        <span class="flex items-center gap-1"><span class="inline-block w-2.5 h-2.5 rounded-full bg-cyan-500"></span>Hover</span>
       </div>
     </div>
 
@@ -57,19 +76,16 @@
       </div>
     </div>
 
-    <!-- Optional Worker Smoother & Actions -->
+    <!-- Hover Toggle & Clear Action -->
     <div class="space-y-2 pt-1 border-t border-slate-200">
       <label class="flex items-center gap-1.5 cursor-pointer text-slate-700">
-        <input id="toggle-smooth" type="checkbox" checked class="rounded" />
-        <span>Smooth lines (selected &lt; z10, all &ge; z10)</span>
+        <input id="toggle-hover" type="checkbox" checked class="rounded" />
+        <span>Highlight stream &amp; tooltip on hover</span>
       </label>
-      <div id="smooth-status" class="text-[11px] text-slate-500 hidden"></div>
-      <div class="flex gap-2">
-        <button id="btn-clear"
-          class="flex-1 bg-slate-200 hover:bg-slate-300 text-slate-800 font-semibold py-1.5 rounded transition">
-          Clear Selection
-        </button>
-      </div>
+      <button id="btn-clear"
+        class="w-full bg-slate-200 hover:bg-slate-300 text-slate-800 font-semibold py-1.5 rounded transition">
+        Clear Selection
+      </button>
     </div>
 
     <!-- Clicked Feature Info -->
@@ -90,9 +106,6 @@
     const CLICK_TOLERANCE_PX = 16;
     const HOVER_TOLERANCE_PX = 12;
 
-    // Zoom threshold at which ALL visible lines (selected + unselected) are smoothed
-    const SMOOTH_ALL_MIN_ZOOM = 10;
-
     // All 11 PMTiles archives (2 global + 9 continents)
     const STREAM_ARCHIVES = [
       { id: 't1', file: 'streams_t1.pmtiles', label: 'Global T1' },
@@ -108,110 +121,17 @@
       { id: 'gr', file: 'streams_gr.pmtiles', label: 'Greenland' }
     ];
 
+    const ARCHIVE_BY_ID = Object.fromEntries(STREAM_ARCHIVES.map((a) => [a.id, a]));
     const NO_MATCH_FILTER = ['==', ['get', 'min_w'], -1];
 
     const baseLayerIds = [];
     const upLayerIds = [];
     const downLayerIds = [];
+    const hoverLayerIds = [];
 
     let selectionMode = 'both'; // 'watershed' | 'downstream' | 'both'
     let lastClicked = null;     // { min_w, max_w, up, sourceLabel }
-
-    // Optional Web Worker state (defaults to ON; degrades cleanly if worker file is absent)
-    let smootherWorker = null;
-    let workerUnavailable = false;
-    let smoothJobId = 0;
-    let pendingJobMode = null;  // 'all' | 'selected'
-    let smoothModeActive = null; // null | 'all' | 'selected'
-    let idleHandlerBound = false;
-
-    function setSmoothStatus(msg) {
-      const el = document.getElementById('smooth-status');
-      if (!msg) {
-        el.classList.add('hidden');
-        el.textContent = '';
-      } else {
-        el.textContent = msg;
-        el.classList.remove('hidden');
-      }
-    }
-
-    function setRawLayerOpacities(baseOpacity, upOpacity, downOpacity) {
-      for (const id of baseLayerIds) {
-        if (map.getLayer(id)) map.setPaintProperty(id, 'line-opacity', baseOpacity);
-      }
-      for (const id of upLayerIds) {
-        if (map.getLayer(id)) map.setPaintProperty(id, 'line-opacity', upOpacity);
-      }
-      for (const id of downLayerIds) {
-        if (map.getLayer(id)) map.setPaintProperty(id, 'line-opacity', downOpacity);
-      }
-    }
-
-    function setSmoothLayerVisibility(showBase, showHighlight) {
-      if (map.getLayer('lyr-smooth-base')) {
-        map.setLayoutProperty('lyr-smooth-base', 'visibility', showBase ? 'visible' : 'none');
-      }
-      if (map.getLayer('lyr-smooth-up')) {
-        map.setLayoutProperty('lyr-smooth-up', 'visibility', showHighlight ? 'visible' : 'none');
-      }
-      if (map.getLayer('lyr-smooth-down')) {
-        map.setLayoutProperty('lyr-smooth-down', 'visibility', showHighlight ? 'visible' : 'none');
-      }
-    }
-
-    function getSmootherWorker() {
-      if (workerUnavailable) return null;
-      if (!smootherWorker) {
-        try {
-          smootherWorker = new Worker('./river_smoother_worker.js');
-          smootherWorker.onmessage = (e) => {
-            if (e.data.id !== smoothJobId) return;
-            if (!document.getElementById('toggle-smooth').checked) return;
-
-            const src = map.getSource('src-smooth');
-            if (!src) return;
-            src.setData(e.data.geojson);
-
-            const mode = pendingJobMode;
-            smoothModeActive = mode;
-
-            if (mode === 'all') {
-              // Hide raw vector layers (keep opacity 0 so clicking/querying still works)
-              setRawLayerOpacities(0, 0, 0);
-              setSmoothLayerVisibility(true, Boolean(lastClicked));
-              if (e.data.stats) {
-                setSmoothStatus(
-                  `Smoothed all ${e.data.geojson.features.length.toLocaleString()} visible lines in ${e.data.stats.elapsedMs} ms`
-                );
-              }
-            } else {
-              // z < 10: keep raw unselected streams visible, swap only highlights to smoothed
-              setRawLayerOpacities(0.92, 0, 0);
-              setSmoothLayerVisibility(false, Boolean(lastClicked));
-              if (e.data.stats) {
-                setSmoothStatus(
-                  `Smoothed ${e.data.geojson.features.length.toLocaleString()} selected lines in ${e.data.stats.elapsedMs} ms`
-                );
-              }
-            }
-          };
-          smootherWorker.onerror = () => {
-            workerUnavailable = true;
-            smootherWorker = null;
-            document.getElementById('toggle-smooth').checked = false;
-            clearSmoothOverlay();
-            setSmoothStatus('river_smoother_worker.js not found in this folder (smoothing disabled).');
-          };
-        } catch (err) {
-          workerUnavailable = true;
-          document.getElementById('toggle-smooth').checked = false;
-          setSmoothStatus('Worker unavailable (smoothing disabled).');
-          return null;
-        }
-      }
-      return smootherWorker;
-    }
+    let lastHovered = null;     // { arcId, min_w, max_w, key }
 
     const map = new maplibregl.Map({
       container: 'map',
@@ -223,10 +143,6 @@
             tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
             tileSize: 256,
             attribution: '&copy; OpenStreetMap contributors'
-          },
-          'src-smooth': {
-            type: 'geojson',
-            data: { type: 'FeatureCollection', features: [] }
           }
         },
         layers: [
@@ -243,6 +159,14 @@
     });
 
     map.addControl(new maplibregl.NavigationControl(), 'top-right');
+
+    // Reusable floating tooltip for hovered stream
+    const hoverPopup = new maplibregl.Popup({
+      closeButton: false,
+      closeOnClick: false,
+      offset: 14,
+      className: 'stream-hover-popup'
+    });
 
     // Dynamic line width scaled by integer 'up' (UPLAND_SKM)
     const baseLineWidth = [
@@ -264,8 +188,17 @@
       1000000, 6.4
     ];
 
+    const hoverLineWidth = [
+      'interpolate', ['linear'], ['get', 'up'],
+      1, 3.2,
+      1000, 4.0,
+      10000, 4.8,
+      100000, 6.0,
+      1000000, 7.5
+    ];
+
     map.on('load', () => {
-      // 1. Register all 11 PMTiles sources and raw base layers
+      // 1. Register all 11 PMTiles sources and base layers
       for (const arc of STREAM_ARCHIVES) {
         const absUrl = new URL(`${PMTILES_BASE}/${arc.file}`, window.location.href).href;
         const srcId = `src-${arc.id}`;
@@ -291,7 +224,7 @@
         });
       }
 
-      // 2. Add raw Watershed (Upstream) highlight layers
+      // 2. Add Watershed (Upstream) highlight layers on top of all base layers
       for (const arc of STREAM_ARCHIVES) {
         const upId = `streams-up-${arc.id}`;
         upLayerIds.push(upId);
@@ -304,13 +237,12 @@
           layout: { 'line-join': 'round', 'line-cap': 'round' },
           paint: {
             'line-color': '#f59e0b',
-            'line-width': highlightLineWidth,
-            'line-opacity': 1
+            'line-width': highlightLineWidth
           }
         });
       }
 
-      // 3. Add raw Downstream highlight layers
+      // 3. Add Downstream highlight layers on top of upstream highlights
       for (const arc of STREAM_ARCHIVES) {
         const downId = `streams-down-${arc.id}`;
         downLayerIds.push(downId);
@@ -323,53 +255,31 @@
           layout: { 'line-join': 'round', 'line-cap': 'round' },
           paint: {
             'line-color': '#ef4444',
-            'line-width': highlightLineWidth,
-            'line-opacity': 1
+            'line-width': highlightLineWidth
           }
         });
       }
 
-      // 4. Smoothed GeoJSON layers preserving original blue, amber, and red colors
-      map.addLayer({
-        id: 'lyr-smooth-base',
-        type: 'line',
-        source: 'src-smooth',
-        layout: { 'line-join': 'round', 'line-cap': 'round', visibility: 'none' },
-        paint: {
-          'line-color': '#0284c7',
-          'line-width': baseLineWidth,
-          'line-opacity': 0.92
-        }
-      });
-
-      map.addLayer({
-        id: 'lyr-smooth-up',
-        type: 'line',
-        source: 'src-smooth',
-        filter: NO_MATCH_FILTER,
-        layout: { 'line-join': 'round', 'line-cap': 'round', visibility: 'none' },
-        paint: {
-          'line-color': '#f59e0b',
-          'line-width': highlightLineWidth
-        }
-      });
-
-      map.addLayer({
-        id: 'lyr-smooth-down',
-        type: 'line',
-        source: 'src-smooth',
-        filter: NO_MATCH_FILTER,
-        layout: { 'line-join': 'round', 'line-cap': 'round', visibility: 'none' },
-        paint: {
-          'line-color': '#ef4444',
-          'line-width': highlightLineWidth
-        }
-      });
-
-      scheduleSmoother();
+      // 4. Add Hover preview layers on top so the hovered stream is always visible
+      for (const arc of STREAM_ARCHIVES) {
+        const hoverId = `streams-hover-${arc.id}`;
+        hoverLayerIds.push(hoverId);
+        map.addLayer({
+          id: hoverId,
+          type: 'line',
+          source: `src-${arc.id}`,
+          'source-layer': 'streams',
+          filter: NO_MATCH_FILTER,
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#06b6d4',
+            'line-width': hoverLineWidth
+          }
+        });
+      }
     });
 
-    // Screen-pixel distance from click point (px, py) to segment (x1, y1)-(x2, y2)
+    // Screen-pixel distance from point (px, py) to segment (x1, y1)-(x2, y2)
     function distToSegmentSq(px, py, x1, y1, x2, y2) {
       const dx = x2 - x1;
       const dy = y2 - y1;
@@ -382,7 +292,7 @@
       return (px - cx) ** 2 + (py - cy) ** 2;
     }
 
-    function featurePixelDistance(feat, clickPt) {
+    function featurePixelDistance(feat, pt) {
       const geom = feat.geometry;
       if (!geom) return Infinity;
       const parts =
@@ -397,27 +307,97 @@
         for (let i = 0; i < coords.length - 1; i++) {
           const p1 = map.project(coords[i]);
           const p2 = map.project(coords[i + 1]);
-          const dSq = distToSegmentSq(clickPt.x, clickPt.y, p1.x, p1.y, p2.x, p2.y);
+          const dSq = distToSegmentSq(pt.x, pt.y, p1.x, p1.y, p2.x, p2.y);
           if (dSq < minSq) minSq = dSq;
         }
       }
       return Math.sqrt(minSq);
     }
 
-    function applySelectionFilters() {
-      const smoothEnabled = document.getElementById('toggle-smooth').checked;
+    // Shared nearest-stream picker used by both click and hover preview
+    function findNearestStream(point, tolerancePx) {
+      const bbox = [
+        [point.x - tolerancePx, point.y - tolerancePx],
+        [point.x + tolerancePx, point.y + tolerancePx]
+      ];
+      const features = map.queryRenderedFeatures(bbox, { layers: baseLayerIds });
+      if (!features.length) return null;
 
+      const ranked = features
+        .filter((f) => f.properties.min_w != null && f.properties.max_w != null)
+        .map((f) => ({
+          feat: f,
+          dist: featurePixelDistance(f, point),
+          up: Number(f.properties.up) || 0
+        }));
+
+      if (!ranked.length) return null;
+
+      // Prefer closest stream; break near-ties (within 3px) by larger UPLAND_SKM
+      ranked.sort((a, b) => {
+        if (Math.abs(a.dist - b.dist) <= 3) return b.up - a.up;
+        return a.dist - b.dist;
+      });
+
+      return ranked[0].feat;
+    }
+
+    function clearHoverHighlight() {
+      hoverPopup.remove();
+      if (!lastHovered) return;
+      const prevLayer = `streams-hover-${lastHovered.arcId}`;
+      if (map.getLayer(prevLayer)) {
+        map.setFilter(prevLayer, NO_MATCH_FILTER);
+      }
+      lastHovered = null;
+    }
+
+    function setHoverHighlight(feat, lngLat) {
+      if (!feat) {
+        clearHoverHighlight();
+        return;
+      }
+
+      const arcId = feat.layer.id.replace('streams-base-', '');
+      const min_w = Number(feat.properties.min_w);
+      const max_w = Number(feat.properties.max_w);
+      const key = `${arcId}:${min_w}:${max_w}`;
+
+      if (!lastHovered || lastHovered.key !== key) {
+        if (lastHovered && lastHovered.arcId !== arcId) {
+          const prevLayer = `streams-hover-${lastHovered.arcId}`;
+          if (map.getLayer(prevLayer)) map.setFilter(prevLayer, NO_MATCH_FILTER);
+        }
+
+        const hoverLayer = `streams-hover-${arcId}`;
+        if (map.getLayer(hoverLayer)) {
+          map.setFilter(hoverLayer, [
+            'all',
+            ['==', ['get', 'min_w'], min_w],
+            ['==', ['get', 'max_w'], max_w]
+          ]);
+        }
+
+        const regionLabel = ARCHIVE_BY_ID[arcId] ? ARCHIVE_BY_ID[arcId].label : arcId;
+        const upStr = Number(feat.properties.up ?? 0).toLocaleString();
+        hoverPopup.setHTML(
+          `<div style="color:#67e8f9;font-weight:700">${regionLabel}</div>` +
+          `<div>UPLAND: <b>${upStr} km&sup2;</b></div>`
+        );
+
+        lastHovered = { arcId, min_w, max_w, key };
+      }
+
+      hoverPopup.setLngLat(lngLat);
+      if (!hoverPopup.isOpen()) {
+        hoverPopup.addTo(map);
+      }
+    }
+
+    function applySelectionFilters() {
       if (!lastClicked) {
         for (const id of upLayerIds) map.setFilter(id, NO_MATCH_FILTER);
         for (const id of downLayerIds) map.setFilter(id, NO_MATCH_FILTER);
-        if (map.getLayer('lyr-smooth-up')) map.setFilter('lyr-smooth-up', NO_MATCH_FILTER);
-        if (map.getLayer('lyr-smooth-down')) map.setFilter('lyr-smooth-down', NO_MATCH_FILTER);
-
-        if (smoothEnabled && map.getZoom() >= SMOOTH_ALL_MIN_ZOOM && smoothModeActive === 'all') {
-          setSmoothLayerVisibility(true, false);
-        } else if (!smoothEnabled || map.getZoom() < SMOOTH_ALL_MIN_ZOOM) {
-          clearSmoothOverlay();
-        }
         return;
       }
 
@@ -445,113 +425,8 @@
 
       for (const id of upLayerIds) map.setFilter(id, activeUpFilter);
       for (const id of downLayerIds) map.setFilter(id, activeDownFilter);
-      if (map.getLayer('lyr-smooth-up')) map.setFilter('lyr-smooth-up', activeUpFilter);
-      if (map.getLayer('lyr-smooth-down')) map.setFilter('lyr-smooth-down', activeDownFilter);
 
       updateInfoBox();
-
-      if (smoothEnabled) {
-        if (map.getZoom() >= SMOOTH_ALL_MIN_ZOOM && smoothModeActive === 'all') {
-          // All visible lines are already smoothed; filter update above is instantaneous
-          setSmoothLayerVisibility(true, true);
-        } else {
-          scheduleSmoother();
-        }
-      } else {
-        clearSmoothOverlay();
-      }
-    }
-
-    function clearSmoothOverlay() {
-      smoothJobId++;
-      smoothModeActive = null;
-      setSmoothLayerVisibility(false, false);
-      setRawLayerOpacities(0.92, 1, 1);
-      const src = map.getSource('src-smooth');
-      if (src) src.setData({ type: 'FeatureCollection', features: [] });
-      if (!workerUnavailable) setSmoothStatus('');
-    }
-
-    function scheduleSmoother() {
-      if (!document.getElementById('toggle-smooth').checked) {
-        clearSmoothOverlay();
-        return;
-      }
-
-      const needsAll = map.getZoom() >= SMOOTH_ALL_MIN_ZOOM;
-      if (!needsAll && !lastClicked) {
-        clearSmoothOverlay();
-        return;
-      }
-
-      if (map.areTilesLoaded()) {
-        runSmoother();
-      } else if (!idleHandlerBound) {
-        idleHandlerBound = true;
-        map.once('idle', () => {
-          idleHandlerBound = false;
-          runSmoother();
-        });
-      }
-    }
-
-    function runSmoother() {
-      if (!document.getElementById('toggle-smooth').checked) {
-        clearSmoothOverlay();
-        return;
-      }
-
-      const zoom = map.getZoom();
-      const mode = zoom >= SMOOTH_ALL_MIN_ZOOM ? 'all' : 'selected';
-
-      if (mode === 'selected' && !lastClicked) {
-        clearSmoothOverlay();
-        return;
-      }
-
-      const worker = getSmootherWorker();
-      if (!worker) return;
-
-      let queryLayers;
-      if (mode === 'all') {
-        queryLayers = baseLayerIds;
-      } else {
-        queryLayers = [];
-        if (selectionMode === 'watershed' || selectionMode === 'both') {
-          queryLayers.push(...upLayerIds);
-        }
-        if (selectionMode === 'downstream' || selectionMode === 'both') {
-          queryLayers.push(...downLayerIds);
-        }
-      }
-
-      const rendered = map.queryRenderedFeatures({ layers: queryLayers });
-      if (!rendered.length) {
-        clearSmoothOverlay();
-        return;
-      }
-
-      const fc = {
-        type: 'FeatureCollection',
-        features: rendered.map((f) => ({
-          type: 'Feature',
-          properties: { ...f.properties },
-          geometry: f.geometry
-        }))
-      };
-
-      pendingJobMode = mode;
-      worker.postMessage({
-        id: ++smoothJobId,
-        geojson: fc,
-        options: {
-          zigzagTolMeters: mode === 'all' ? 300 : 400,
-          splineMethod: 'chaikin',
-          splineStepMeters: mode === 'all' ? 1000 : 1500,
-          angleGenDeg: 2.0,
-          lockEnds: true
-        }
-      });
     }
 
     function updateInfoBox() {
@@ -570,33 +445,12 @@
 
     // Forgiving click handler: 16px search box + nearest-line picking
     map.on('click', (e) => {
-      const bbox = [
-        [e.point.x - CLICK_TOLERANCE_PX, e.point.y - CLICK_TOLERANCE_PX],
-        [e.point.x + CLICK_TOLERANCE_PX, e.point.y + CLICK_TOLERANCE_PX]
-      ];
-      const features = map.queryRenderedFeatures(bbox, { layers: baseLayerIds });
-      if (!features.length) return;
+      const feat = findNearestStream(e.point, CLICK_TOLERANCE_PX);
+      if (!feat) return;
 
-      const ranked = features
-        .filter((f) => f.properties.min_w != null && f.properties.max_w != null)
-        .map((f) => ({
-          feat: f,
-          dist: featurePixelDistance(f, e.point),
-          up: Number(f.properties.up) || 0
-        }));
-
-      if (!ranked.length) return;
-
-      // Prefer closest stream; break near-ties (within 3px) by larger UPLAND_SKM
-      ranked.sort((a, b) => {
-        if (Math.abs(a.dist - b.dist) <= 3) return b.up - a.up;
-        return a.dist - b.dist;
-      });
-
-      const feat = ranked[0].feat;
       const props = feat.properties;
       const arcId = feat.layer.id.replace('streams-base-', '');
-      const arcInfo = STREAM_ARCHIVES.find((a) => a.id === arcId);
+      const arcInfo = ARCHIVE_BY_ID[arcId];
 
       lastClicked = {
         min_w: Number(props.min_w),
@@ -608,36 +462,27 @@
       applySelectionFilters();
     });
 
-    // Pointer cursor when hovering near any stream (12px radius)
+    // Pointer cursor + optional cyan hover preview & floating tooltip
     map.on('mousemove', (e) => {
-      const bbox = [
-        [e.point.x - HOVER_TOLERANCE_PX, e.point.y - HOVER_TOLERANCE_PX],
-        [e.point.x + HOVER_TOLERANCE_PX, e.point.y + HOVER_TOLERANCE_PX]
-      ];
-      const hits = map.queryRenderedFeatures(bbox, { layers: baseLayerIds });
-      map.getCanvas().style.cursor = hits.length ? 'pointer' : '';
+      const hoverHighlightEnabled = document.getElementById('toggle-hover').checked;
+      const feat = findNearestStream(e.point, HOVER_TOLERANCE_PX);
+      map.getCanvas().style.cursor = feat ? 'pointer' : '';
+
+      if (hoverHighlightEnabled) {
+        setHoverHighlight(feat, e.lngLat);
+      } else {
+        clearHoverHighlight();
+      }
+    });
+
+    map.getCanvas().addEventListener('mouseleave', () => {
+      clearHoverHighlight();
+      map.getCanvas().style.cursor = '';
     });
 
     // Live zoom display
     map.on('zoom', () => {
       document.getElementById('zoom-badge').textContent = `z${map.getZoom().toFixed(1)}`;
-    });
-
-    // Restore raw lines while panning/zooming so viewport edges stay filled
-    map.on('movestart', () => {
-      if (smoothModeActive) {
-        smoothJobId++;
-        smoothModeActive = null;
-        setSmoothLayerVisibility(false, false);
-        setRawLayerOpacities(0.92, 1, 1);
-      }
-    });
-
-    // Re-run smoother once panning/zooming settles
-    map.on('moveend', () => {
-      if (document.getElementById('toggle-smooth').checked) {
-        scheduleSmoother();
-      }
     });
 
     // Mode button wiring
@@ -657,15 +502,14 @@
       });
     });
 
+    document.getElementById('toggle-hover').addEventListener('change', (e) => {
+      if (!e.target.checked) clearHoverHighlight();
+    });
+
     document.getElementById('btn-clear').addEventListener('click', () => {
       lastClicked = null;
       applySelectionFilters();
       updateInfoBox();
-    });
-
-    document.getElementById('toggle-smooth').addEventListener('change', (e) => {
-      if (e.target.checked) scheduleSmoother();
-      else clearSmoothOverlay();
     });
 
     // Quick jump buttons
