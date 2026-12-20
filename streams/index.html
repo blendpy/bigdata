@@ -3,10 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Global Streams PMTiles Tester</title>
+  <title>Global Streams &amp; Watersheds PMTiles</title>
   <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <script src="https://unpkg.com/pmtiles@3.2.0/dist/pmtiles.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@turf/turf@7/turf.min.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     body, html { margin: 0; padding: 0; height: 100%; overflow: hidden; }
@@ -19,7 +20,7 @@
   <!-- Control Panel -->
   <div class="absolute top-3 left-3 z-10 w-80 bg-white/95 backdrop-blur rounded-lg shadow-lg border border-slate-200 p-4 text-xs space-y-3">
     <div class="flex items-center justify-between border-b border-slate-200 pb-2">
-      <h1 class="font-bold text-sm text-slate-900">Streams PMTiles Tester</h1>
+      <h1 class="font-bold text-sm text-slate-900">Streams &amp; Watersheds</h1>
       <span id="zoom-badge" class="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-mono font-semibold">z2.2</span>
     </div>
 
@@ -58,8 +59,12 @@
       </div>
     </div>
 
-    <!-- Hover Toggle & Clear Action -->
+    <!-- Toggles & Clear Action -->
     <div class="space-y-2 pt-1 border-t border-slate-200">
+      <label class="flex items-center gap-1.5 cursor-pointer text-slate-700">
+        <input id="toggle-basin" type="checkbox" checked class="rounded" />
+        <span>Show watershed polygon</span>
+      </label>
       <label class="flex items-center gap-1.5 cursor-pointer text-slate-700">
         <input id="toggle-hover" type="checkbox" checked class="rounded" />
         <span>Highlight stream on hover before clicking</span>
@@ -88,7 +93,7 @@
     const CLICK_TOLERANCE_PX = 16;
     const HOVER_TOLERANCE_PX = 12;
 
-    // All 11 PMTiles archives (2 global + 9 continents)
+    // All 11 stream PMTiles archives (2 global + 9 continents)
     const STREAM_ARCHIVES = [
       { id: 't1', file: 'streams_t1.pmtiles', label: 'Global T1' },
       { id: 't2', file: 'streams_t2.pmtiles', label: 'Global T2' },
@@ -103,17 +108,36 @@
       { id: 'gr', file: 'streams_gr.pmtiles', label: 'Greenland' }
     ];
 
+    // 9 regional detailed basin PMTiles archives (mapped by first digit of HYBAS_ID)
+    const BASIN_REGIONS = [
+      { digit: '1', id: 'af', file: 'basins_af.pmtiles' },
+      { digit: '2', id: 'eu', file: 'basins_eu.pmtiles' },
+      { digit: '3', id: 'si', file: 'basins_si.pmtiles' },
+      { digit: '4', id: 'as', file: 'basins_as.pmtiles' },
+      { digit: '5', id: 'au', file: 'basins_au.pmtiles' },
+      { digit: '6', id: 'sa', file: 'basins_sa.pmtiles' },
+      { digit: '7', id: 'na', file: 'basins_na.pmtiles' },
+      { digit: '8', id: 'ar', file: 'basins_ar.pmtiles' },
+      { digit: '9', id: 'gr', file: 'basins_gr.pmtiles' }
+    ];
+
     const ARCHIVE_BY_ID = Object.fromEntries(STREAM_ARCHIVES.map((a) => [a.id, a]));
+    const REGION_BY_DIGIT = Object.fromEntries(BASIN_REGIONS.map((r) => [r.digit, r.id]));
+
     const NO_MATCH_FILTER = ['==', ['get', 'min_w'], -1];
+    const NO_MATCH_BASIN_FILTER = ['==', ['get', 'max_w'], -1];
+    const EMPTY_FC = { type: 'FeatureCollection', features: [] };
 
     const baseLayerIds = [];
     const upLayerIds = [];
     const downLayerIds = [];
     const hoverLayerIds = [];
+    const detailBasinLayerIds = [];
 
     let selectionMode = 'both'; // 'watershed' | 'downstream' | 'both'
-    let lastClicked = null;     // { min_w, max_w, up, sourceLabel }
+    let lastClicked = null;     // { min_w, max_w, up, sourceLabel, coarse, basinStatus }
     let lastHovered = null;     // { arcId, min_w, max_w, key }
+    let basinRequestToken = 0;  // Prevents stale async idle callbacks from overwriting newer clicks
 
     const map = new maplibregl.Map({
       container: 'map',
@@ -172,7 +196,95 @@
     ];
 
     map.on('load', () => {
-      // 1. Register all 11 PMTiles sources and base layers
+      // =====================================================================
+      // A. BASIN POLYGON LAYERS (underneath all streams)
+      // =====================================================================
+
+      // A1. Global Coarse Basins (57,646 polygons, z0-z8)
+      const coarseUrl = new URL(`${PMTILES_BASE}/basins_coarse.pmtiles`, window.location.href).href;
+      map.addSource('src-basins-coarse', {
+        type: 'vector',
+        url: `pmtiles://${coarseUrl}`
+      });
+
+      // Invisible hit-test layer so we can read the clicked coarse polygon's id/min_w/max_w
+      map.addLayer({
+        id: 'basins-coarse-hit',
+        type: 'fill',
+        source: 'src-basins-coarse',
+        'source-layer': 'basins_coarse',
+        paint: { 'fill-opacity': 0 }
+      });
+
+      // A2. 9 Regional Detailed Basins (invisible query layers; tiles only fetched when filtered)
+      for (const reg of BASIN_REGIONS) {
+        const regUrl = new URL(`${PMTILES_BASE}/${reg.file}`, window.location.href).href;
+        const srcId = `src-basins-${reg.id}`;
+        const lyrId = `basins-detail-query-${reg.id}`;
+        detailBasinLayerIds.push(lyrId);
+
+        map.addSource(srcId, {
+          type: 'vector',
+          url: `pmtiles://${regUrl}`
+        });
+
+        map.addLayer({
+          id: lyrId,
+          type: 'fill',
+          source: srcId,
+          'source-layer': 'basins',
+          filter: NO_MATCH_BASIN_FILTER,
+          paint: { 'fill-opacity': 0 }
+        });
+      }
+
+      // A3. Visible Upstream Coarse Basins (all upstream coarse polygons except C0)
+      map.addLayer({
+        id: 'basins-coarse-up',
+        type: 'fill',
+        source: 'src-basins-coarse',
+        'source-layer': 'basins_coarse',
+        filter: NO_MATCH_FILTER,
+        paint: {
+          'fill-color': '#f59e0b',
+          'fill-opacity': 0.24,
+          'fill-antialias': false
+        }
+      });
+
+      // A4. Turf-dissolved local sub-basin inside C0
+      map.addSource('src-dissolved-basin', {
+        type: 'geojson',
+        data: EMPTY_FC
+      });
+
+      map.addLayer({
+        id: 'basins-dissolved-fill',
+        type: 'fill',
+        source: 'src-dissolved-basin',
+        paint: {
+          'fill-color': '#f59e0b',
+          'fill-opacity': 0.24,
+          'fill-antialias': false
+        }
+      });
+
+      map.addLayer({
+        id: 'basins-dissolved-line',
+        type: 'line',
+        source: 'src-dissolved-basin',
+        paint: {
+          'line-color': '#d97706',
+          'line-width': 1.5,
+          'line-opacity': 0.85
+        }
+      });
+
+      // =====================================================================
+      // B. STREAM LINE LAYERS (on top of basin fills)
+      // =====================================================================
+
+      // 1. Register all 11 PMTiles stream sources and base layers
       for (const arc of STREAM_ARCHIVES) {
         const absUrl = new URL(`${PMTILES_BASE}/${arc.file}`, window.location.href).href;
         const srcId = `src-${arc.id}`;
@@ -316,6 +428,156 @@
       return ranked[0].feat;
     }
 
+    function findCoarseBasinAtPoint(point) {
+      if (!map.getLayer('basins-coarse-hit')) return null;
+      const feats = map.queryRenderedFeatures(point, { layers: ['basins-coarse-hit'] });
+      if (!feats.length) return null;
+      const p = feats[0].properties;
+      if (p.id == null) return null;
+      return {
+        id: Number(p.id),
+        min_w: Number(p.min_w ?? 0),
+        max_w: Number(p.max_w ?? 0)
+      };
+    }
+
+    function clearBasinDisplay() {
+      basinRequestToken++;
+      if (map.getLayer('basins-coarse-up')) {
+        map.setFilter('basins-coarse-up', NO_MATCH_FILTER);
+      }
+      for (const id of detailBasinLayerIds) {
+        if (map.getLayer(id)) map.setFilter(id, NO_MATCH_BASIN_FILTER);
+      }
+      const src = map.getSource('src-dissolved-basin');
+      if (src) src.setData(EMPTY_FC);
+    }
+
+    function dissolveFeatures(features) {
+      const polys = features
+        .filter((f) => f.geometry && (f.geometry.type === 'Polygon' || f.geometry.type === 'MultiPolygon'))
+        .map((f) => ({ type: 'Feature', properties: {}, geometry: f.geometry }));
+
+      if (!polys.length) return null;
+      if (polys.length === 1) return polys[0];
+
+      try {
+        return turf.union(turf.featureCollection(polys));
+      } catch (err) {
+        console.warn('Turf batch union failed, falling back to pairwise union:', err);
+        let acc = polys[0];
+        for (let i = 1; i < polys.length; i++) {
+          try {
+            const merged = turf.union(turf.featureCollection([acc, polys[i]]));
+            if (merged) acc = merged;
+          } catch (_) {
+            // Skip malformed tile-clipped sliver
+          }
+        }
+        return acc;
+      }
+    }
+
+    function updateBasinWatershed() {
+      clearBasinDisplay();
+
+      const showBasin =
+        document.getElementById('toggle-basin').checked &&
+        (selectionMode === 'watershed' || selectionMode === 'both');
+
+      if (!lastClicked || !showBasin) return;
+
+      const { min_w, max_w, coarse } = lastClicked;
+
+      // Case 1: Clicked coarse polygon has min_w == 0 and max_w == 0 -> show just that coarse polygon
+      if (coarse && coarse.min_w === 0 && coarse.max_w === 0) {
+        map.setFilter('basins-coarse-up', ['==', ['get', 'id'], coarse.id]);
+        lastClicked.basinStatus = `Coarse basin ${coarse.id} (no mapped streams)`;
+        updateInfoBox();
+        return;
+      }
+
+      if (min_w <= 0 || max_w <= 0) return;
+
+      // Case 2: No coarse polygon found under click -> fall back to coarse range filter
+      if (!coarse) {
+        map.setFilter('basins-coarse-up', [
+          'all',
+          ['>', ['get', 'min_w'], 0],
+          ['>=', ['get', 'min_w'], min_w],
+          ['<=', ['get', 'max_w'], max_w]
+        ]);
+        lastClicked.basinStatus = 'Coarse upstream basins';
+        updateInfoBox();
+        return;
+      }
+
+      // Case 3: Two-tier watershed
+      // 3a. Show all OTHER upstream coarse polygons on the GPU
+      const otherCoarseFilter = [
+        'all',
+        ['>', ['get', 'min_w'], 0],
+        ['>=', ['get', 'min_w'], min_w],
+        ['<=', ['get', 'max_w'], max_w],
+        ['!=', ['get', 'id'], coarse.id]
+      ];
+      map.setFilter('basins-coarse-up', otherCoarseFilter);
+
+      // 3b. Filter the matching regional detail layer by parent_id == coarse.id & max_w in [min_w, max_w]
+      const regCode = REGION_BY_DIGIT[String(coarse.id).charAt(0)];
+      const detailLayerId = regCode ? `basins-detail-query-${regCode}` : null;
+
+      if (!detailLayerId || !map.getLayer(detailLayerId)) {
+        // Fallback: include C0 on coarse layer
+        map.setFilter('basins-coarse-up', [
+          'any',
+          otherCoarseFilter,
+          ['==', ['get', 'id'], coarse.id]
+        ]);
+        return;
+      }
+
+      map.setFilter(detailLayerId, [
+        'all',
+        ['==', ['get', 'pid'], coarse.id],
+        ['has', 'max_w'],
+        ['>=', ['get', 'max_w'], min_w],
+        ['<=', ['get', 'max_w'], max_w]
+      ]);
+
+      const token = ++basinRequestToken;
+      lastClicked.basinStatus = 'Dissolving local sub-basin...';
+      updateInfoBox();
+
+      // Wait for the filtered regional detail tiles to finish loading, then dissolve with Turf.js
+      map.once('idle', () => {
+        if (token !== basinRequestToken || !lastClicked) return;
+
+        const detailFeats = map.queryRenderedFeatures({ layers: [detailLayerId] });
+        if (detailFeats.length > 0) {
+          const dissolved = dissolveFeatures(detailFeats);
+          if (dissolved) {
+            map.getSource('src-dissolved-basin').setData({
+              type: 'FeatureCollection',
+              features: [dissolved]
+            });
+            lastClicked.basinStatus = `Dissolved ${detailFeats.length} detail pieces + upstream coarse`;
+            updateInfoBox();
+            return;
+          }
+        }
+
+        // Fallback (e.g., zoomed out below z6 where detail tiles aren't loaded yet): include C0
+        map.setFilter('basins-coarse-up', [
+          'any',
+          otherCoarseFilter,
+          ['==', ['get', 'id'], coarse.id]
+        ]);
+        lastClicked.basinStatus = 'Coarse fallback (zoom to z6+ for detailed sub-basin)';
+        updateInfoBox();
+      });
+    }
+
     function clearHoverHighlight() {
       if (!lastHovered) return;
       const prevLayer = `streams-hover-${lastHovered.arcId}`;
@@ -359,24 +621,22 @@
       if (!lastClicked) {
         for (const id of upLayerIds) map.setFilter(id, NO_MATCH_FILTER);
         for (const id of downLayerIds) map.setFilter(id, NO_MATCH_FILTER);
+        clearBasinDisplay();
         return;
       }
 
       const { min_w, max_w } = lastClicked;
+      const hasStream = min_w > 0 && max_w > 0;
 
       // Watershed SQL: Min_Watershed >= (min) AND Min_Watershed <= (max)
-      const watershedFilter = [
-        'all',
-        ['>=', ['get', 'min_w'], min_w],
-        ['<=', ['get', 'min_w'], max_w]
-      ];
+      const watershedFilter = hasStream
+        ? ['all', ['>=', ['get', 'min_w'], min_w], ['<=', ['get', 'min_w'], max_w]]
+        : NO_MATCH_FILTER;
 
       // Downstream SQL: Min_Watershed <= (min) AND Max_Watershed >= (max)
-      const downstreamFilter = [
-        'all',
-        ['<=', ['get', 'min_w'], min_w],
-        ['>=', ['get', 'max_w'], max_w]
-      ];
+      const downstreamFilter = hasStream
+        ? ['all', ['<=', ['get', 'min_w'], min_w], ['>=', ['get', 'max_w'], max_w]]
+        : NO_MATCH_FILTER;
 
       const showUp = selectionMode === 'watershed' || selectionMode === 'both';
       const showDown = selectionMode === 'downstream' || selectionMode === 'both';
@@ -387,6 +647,7 @@
       for (const id of upLayerIds) map.setFilter(id, activeUpFilter);
       for (const id of downLayerIds) map.setFilter(id, activeDownFilter);
 
+      updateBasinWatershed();
       updateInfoBox();
     }
 
@@ -396,31 +657,54 @@
         box.innerHTML = 'Click near any stream on the map to trace its watershed and downstream path.';
         return;
       }
-      const { min_w, max_w, up, sourceLabel } = lastClicked;
+      const { min_w, max_w, up, sourceLabel, coarse, basinStatus } = lastClicked;
+      const basinLine = basinStatus
+        ? `<div class="mt-1 pt-1 border-t border-slate-200 text-[10px] text-amber-700"><b>Basin:</b> ${basinStatus}</div>`
+        : '';
+      const coarseLine = coarse
+        ? `<div><b>Coarse ID:</b> ${coarse.id}</div>`
+        : '';
+
       box.innerHTML =
         `<div><b>Source:</b> ${sourceLabel}</div>` +
+        coarseLine +
         `<div><b>min_w:</b> ${min_w.toLocaleString()} &nbsp; <b>max_w:</b> ${max_w.toLocaleString()}</div>` +
         `<div><b>UPLAND_SKM:</b> ${Number(up).toLocaleString()} km&sup2;</div>` +
+        basinLine +
         `<div class="mt-1 pt-1 border-t border-slate-200 text-[10px] text-slate-500">Mode: <b>${selectionMode.toUpperCase()}</b></div>`;
     }
 
-    // Forgiving click handler: 16px search box + nearest-line picking
+    // Forgiving click handler: 16px stream search + coarse basin lookup
     map.on('click', (e) => {
-      const feat = findNearestStream(e.point, CLICK_TOLERANCE_PX);
-      if (!feat) return;
+      const streamFeat = findNearestStream(e.point, CLICK_TOLERANCE_PX);
+      const coarse = findCoarseBasinAtPoint(e.point);
 
-      const props = feat.properties;
-      const arcId = feat.layer.id.replace('streams-base-', '');
-      const arcInfo = ARCHIVE_BY_ID[arcId];
+      if (streamFeat) {
+        const props = streamFeat.properties;
+        const arcId = streamFeat.layer.id.replace('streams-base-', '');
+        const arcInfo = ARCHIVE_BY_ID[arcId];
 
-      lastClicked = {
-        min_w: Number(props.min_w),
-        max_w: Number(props.max_w),
-        up: props.up ?? 0,
-        sourceLabel: arcInfo ? `${arcInfo.label} (${arcInfo.file})` : arcId
-      };
-
-      applySelectionFilters();
+        lastClicked = {
+          min_w: Number(props.min_w),
+          max_w: Number(props.max_w),
+          up: props.up ?? 0,
+          sourceLabel: arcInfo ? `${arcInfo.label} (${arcInfo.file})` : arcId,
+          coarse,
+          basinStatus: ''
+        };
+        applySelectionFilters();
+      } else if (coarse && coarse.min_w === 0 && coarse.max_w === 0) {
+        // Clicked a zero-stream coarse basin directly
+        lastClicked = {
+          min_w: 0,
+          max_w: 0,
+          up: 0,
+          sourceLabel: 'basins_coarse.pmtiles',
+          coarse,
+          basinStatus: ''
+        };
+        applySelectionFilters();
+      }
     });
 
     // Pointer cursor + optional cyan hover preview (skipped when checkbox is off)
@@ -457,6 +741,10 @@
         btn.className = `mode-btn ${activeColors[selectionMode]} font-semibold py-1.5 rounded transition`;
         applySelectionFilters();
       });
+    });
+
+    document.getElementById('toggle-basin').addEventListener('change', () => {
+      updateBasinWatershed();
     });
 
     document.getElementById('toggle-hover').addEventListener('change', (e) => {
