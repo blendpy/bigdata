@@ -67,7 +67,7 @@
       <label class="flex items-center gap-1.5 cursor-pointer text-slate-700">
         <input id="toggle-coarse-outline" type="checkbox" class="rounded" />
         <span class="flex items-center gap-1.5">
-          Show basin outlines (L5 / L7)
+          Show L5 basin outlines (all zooms)
           <span class="inline-block w-3 h-0.5 bg-green-600"></span>
         </span>
       </label>
@@ -114,7 +114,7 @@
       { id: 'gr', file: 'streams_gr.pmtiles', label: 'Greenland' }
     ];
 
-    // 9 continental basin regions (used by both L7 mid and L11 detailed tiers)
+    // 9 continental regions for L11 detailed basins
     const BASIN_REGIONS = [
       { digit: '1', id: 'af' },
       { digit: '2', id: 'eu' },
@@ -137,13 +137,11 @@
     const downLayerIds = [];
     const hoverLayerIds = [];
 
-    const l7HitLayerIds = [];
-    const l7UpLayerIds = [];
     const l11UpLayerIds = [];
-    const basinOutlineLayerIds = [];
+    const basinOutlineLayerIds = ['basins-l5-outline'];
 
     let selectionMode = 'both'; // 'watershed' | 'downstream' | 'both'
-    let lastClicked = null;     // { min_w, max_w, up, sourceLabel, basin, clickedBasinDirectly, basinStatus }
+    let lastClicked = null;     // { min_w, max_w, up, sourceLabel, basin, l5, l7, clickedBasinDirectly, basinStatus }
     let lastHovered = null;     // { arcId, min_w, max_w, key }
 
     const map = new maplibregl.Map({
@@ -230,10 +228,10 @@
 
       // =====================================================================
       // A. 3-TIER BASIN POLYGON LAYERS (underneath all streams)
-      //    z0-z5: L5 global | z5-z7: L7 regional | z7+: L11 regional
+      //    z0-z5: L5 global | z5-z7: L7 global | z7+: L11 regional
       // =====================================================================
 
-      // A1. Tier 1: Global L5 Coarse Basins (z0-z4 tiles, shown below z5)
+      // A1. Tier 1: Global L5 Coarse Basins (hit-test & outline active at all zooms)
       const l5Url = new URL(`${PMTILES_BASE}/basins_l5.pmtiles`, window.location.href).href;
       map.addSource('src-basins-l5', {
         type: 'vector',
@@ -245,7 +243,6 @@
         type: 'fill',
         source: 'src-basins-l5',
         'source-layer': 'basins_l5',
-        maxzoom: 5,
         paint: { 'fill-color': '#000000', 'fill-opacity': 0.001 }
       });
 
@@ -259,63 +256,41 @@
         paint: BASIN_FILL_PAINT
       });
 
-      basinOutlineLayerIds.push('basins-l5-outline');
       map.addLayer({
         id: 'basins-l5-outline',
         type: 'line',
         source: 'src-basins-l5',
         'source-layer': 'basins_l5',
-        maxzoom: 5,
         layout: { visibility: outlineVis },
         paint: BASIN_OUTLINE_PAINT
       });
 
-      // A2. Tier 2: 9 Regional L7 Mid Basins (z5-z6 tiles, shown z5-z7; hit/outline z5+)
-      for (const reg of BASIN_REGIONS) {
-        const l7Url = new URL(`${PMTILES_BASE}/basins_l7_${reg.id}.pmtiles`, window.location.href).href;
-        const srcId = `src-basins-l7-${reg.id}`;
+      // A2. Tier 2: Global L7 Mid Basins (z5-z6 tiles, shown z5-z7; hit-test z5+)
+      const l7Url = new URL(`${PMTILES_BASE}/basins_l7.pmtiles`, window.location.href).href;
+      map.addSource('src-basins-l7', {
+        type: 'vector',
+        url: `pmtiles://${l7Url}`
+      });
 
-        map.addSource(srcId, {
-          type: 'vector',
-          url: `pmtiles://${l7Url}`
-        });
+      map.addLayer({
+        id: 'basins-l7-hit',
+        type: 'fill',
+        source: 'src-basins-l7',
+        'source-layer': 'basins_l7',
+        minzoom: 5,
+        paint: { 'fill-color': '#000000', 'fill-opacity': 0.001 }
+      });
 
-        const hitId = `basins-l7-hit-${reg.id}`;
-        l7HitLayerIds.push(hitId);
-        map.addLayer({
-          id: hitId,
-          type: 'fill',
-          source: srcId,
-          'source-layer': 'basins_l7',
-          minzoom: 5,
-          paint: { 'fill-color': '#000000', 'fill-opacity': 0.001 }
-        });
-
-        const upId = `basins-l7-up-${reg.id}`;
-        l7UpLayerIds.push(upId);
-        map.addLayer({
-          id: upId,
-          type: 'fill',
-          source: srcId,
-          'source-layer': 'basins_l7',
-          minzoom: 5,
-          maxzoom: 7,
-          filter: NO_MATCH_BASIN_FILTER,
-          paint: BASIN_FILL_PAINT
-        });
-
-        const outId = `basins-l7-outline-${reg.id}`;
-        basinOutlineLayerIds.push(outId);
-        map.addLayer({
-          id: outId,
-          type: 'line',
-          source: srcId,
-          'source-layer': 'basins_l7',
-          minzoom: 5,
-          layout: { visibility: outlineVis },
-          paint: BASIN_OUTLINE_PAINT
-        });
-      }
+      map.addLayer({
+        id: 'basins-l7-up',
+        type: 'fill',
+        source: 'src-basins-l7',
+        'source-layer': 'basins_l7',
+        minzoom: 5,
+        maxzoom: 7,
+        filter: NO_MATCH_BASIN_FILTER,
+        paint: BASIN_FILL_PAINT
+      });
 
       // A3. Tier 3: 9 Regional L11 Detailed Basins (z7-z8 tiles, shown z7+)
       for (const reg of BASIN_REGIONS) {
@@ -488,31 +463,43 @@
       return ranked[0].feat;
     }
 
-    // Hit-test the active coarse/mid basin tier (L5 below z5, L7 at z5+)
-    function findBasinAtPoint(point) {
-      const z = map.getZoom();
-      const layers = z < 5 ? ['basins-l5-hit'] : l7HitLayerIds;
-      const existing = layers.filter((id) => map.getLayer(id));
-      if (!existing.length) return null;
+    // Read the L5 and (at z5+) L7 polygons under the click point
+    function findBasinsAtPoint(point) {
+      let l5 = null;
+      let l7 = null;
 
-      const feats = map.queryRenderedFeatures(point, { layers: existing });
-      if (!feats.length) return null;
-      const p = feats[0].properties;
-      if (p.id == null) return null;
+      if (map.getLayer('basins-l5-hit')) {
+        const f5 = map.queryRenderedFeatures(point, { layers: ['basins-l5-hit'] });
+        if (f5.length && f5[0].properties.id != null) {
+          const p = f5[0].properties;
+          l5 = {
+            tier: 'L5',
+            id: Number(p.id),
+            min_w: Number(p.min_w ?? 0),
+            max_w: Number(p.max_w ?? 0)
+          };
+        }
+      }
 
-      return {
-        tier: z < 5 ? 'L5' : 'L7',
-        id: Number(p.id),
-        min_w: Number(p.min_w ?? 0),
-        max_w: Number(p.max_w ?? 0)
-      };
+      if (map.getLayer('basins-l7-hit')) {
+        const f7 = map.queryRenderedFeatures(point, { layers: ['basins-l7-hit'] });
+        if (f7.length && f7[0].properties.id != null) {
+          const p = f7[0].properties;
+          l7 = {
+            tier: 'L7',
+            id: Number(p.id),
+            min_w: Number(p.min_w ?? 0),
+            max_w: Number(p.max_w ?? 0)
+          };
+        }
+      }
+
+      return { l5, l7 };
     }
 
     function clearBasinDisplay() {
       if (map.getLayer('basins-l5-up')) map.setFilter('basins-l5-up', NO_MATCH_BASIN_FILTER);
-      for (const id of l7UpLayerIds) {
-        if (map.getLayer(id)) map.setFilter(id, NO_MATCH_BASIN_FILTER);
-      }
+      if (map.getLayer('basins-l7-up')) map.setFilter('basins-l7-up', NO_MATCH_BASIN_FILTER);
       for (const id of l11UpLayerIds) {
         if (map.getLayer(id)) map.setFilter(id, NO_MATCH_BASIN_FILTER);
       }
@@ -527,17 +514,13 @@
 
       if (!lastClicked || !showBasin) return;
 
-      const { min_w, max_w, basin, clickedBasinDirectly } = lastClicked;
+      const { min_w, max_w, l5, l7, clickedBasinDirectly } = lastClicked;
 
       // Case 1: Clicked a zero-stream basin directly -> shade just that polygon
-      if (clickedBasinDirectly && basin && (min_w <= 0 || max_w <= 0)) {
-        const idFilter = ['==', ['get', 'id'], basin.id];
-        if (basin.tier === 'L5') {
-          map.setFilter('basins-l5-up', idFilter);
-        } else {
-          for (const id of l7UpLayerIds) map.setFilter(id, idFilter);
-        }
-        lastClicked.basinStatus = `${basin.tier} basin ${basin.id} (no mapped streams)`;
+      if (clickedBasinDirectly && (min_w <= 0 || max_w <= 0)) {
+        if (l5) map.setFilter('basins-l5-up', ['==', ['get', 'id'], l5.id]);
+        if (l7) map.setFilter('basins-l7-up', ['==', ['get', 'id'], l7.id]);
+        lastClicked.basinStatus = `Basin ${(l7 || l5)?.id} (no mapped streams)`;
         updateInfoBox();
         return;
       }
@@ -552,18 +535,12 @@
         ['<=', ['get', 'max_w'], max_w]
       ];
 
-      const l5Filter =
-        clickedBasinDirectly && basin && basin.tier === 'L5'
-          ? ['any', ['==', ['get', 'id'], basin.id], rangeFilter]
-          : rangeFilter;
-
-      const l7Filter =
-        clickedBasinDirectly && basin && basin.tier === 'L7'
-          ? ['any', ['==', ['get', 'id'], basin.id], rangeFilter]
-          : rangeFilter;
+      // Always include the containing L5 / L7 polygon so smaller watersheds stay visible when zoomed out
+      const l5Filter = l5 ? ['any', ['==', ['get', 'id'], l5.id], rangeFilter] : rangeFilter;
+      const l7Filter = l7 ? ['any', ['==', ['get', 'id'], l7.id], rangeFilter] : rangeFilter;
 
       map.setFilter('basins-l5-up', l5Filter);
-      for (const id of l7UpLayerIds) map.setFilter(id, l7Filter);
+      map.setFilter('basins-l7-up', l7Filter);
       for (const id of l11UpLayerIds) map.setFilter(id, rangeFilter);
 
       lastClicked.basinStatus = '3-tier GPU (L5 <z5 · L7 z5–7 · L11 z7+)';
@@ -669,7 +646,8 @@
     // Forgiving click handler: 16px stream search + L5/L7 basin lookup
     map.on('click', (e) => {
       const streamFeat = findNearestStream(e.point, CLICK_TOLERANCE_PX);
-      const basin = findBasinAtPoint(e.point);
+      const { l5, l7 } = findBasinsAtPoint(e.point);
+      const primaryBasin = l5 || l7;
 
       if (streamFeat) {
         const props = streamFeat.properties;
@@ -681,20 +659,24 @@
           max_w: Number(props.max_w),
           up: props.up ?? 0,
           sourceLabel: arcInfo ? `${arcInfo.label} (${arcInfo.file})` : arcId,
-          basin,
+          basin: primaryBasin,
+          l5,
+          l7,
           clickedBasinDirectly: false,
           basinStatus: ''
         };
         applySelectionFilters();
-      } else if (basin) {
+      } else if (primaryBasin) {
         const outlinesVisible = document.getElementById('toggle-coarse-outline').checked;
-        if (outlinesVisible || (basin.min_w === 0 && basin.max_w === 0)) {
+        if (outlinesVisible || (primaryBasin.min_w === 0 && primaryBasin.max_w === 0)) {
           lastClicked = {
-            min_w: basin.min_w,
-            max_w: basin.max_w,
+            min_w: primaryBasin.min_w,
+            max_w: primaryBasin.max_w,
             up: 0,
-            sourceLabel: basin.tier === 'L5' ? 'basins_l5.pmtiles' : 'basins_l7_*.pmtiles',
-            basin,
+            sourceLabel: 'basins_l5.pmtiles',
+            basin: primaryBasin,
+            l5,
+            l7,
             clickedBasinDirectly: true,
             basinStatus: ''
           };
