@@ -93,7 +93,7 @@
     maplibregl.addProtocol('pmtiles', protocol.tile);
 
     // Base folder for .pmtiles files ('.' = same folder as this HTML file)
-    const PMTILES_BASE = '.';
+    const PMTILES_BASE = './pmtiles';
 
     // Forgiving hit-test radii (in screen pixels)
     const CLICK_TOLERANCE_PX = 16;
@@ -101,18 +101,18 @@
 
     // All 11 stream PMTiles archives (2 global + 9 continents)
     const STREAM_ARCHIVES = [
-      { id: 't1', file: 'streams_t1.pmtiles', label: 'Global T1' },
-      { id: 't2', file: 'streams_t2.pmtiles', label: 'Global T2' },
-      { id: 'af', file: 'streams_af.pmtiles', label: 'Africa' },
-      { id: 'eu', file: 'streams_eu.pmtiles', label: 'Europe' },
-      { id: 'si', file: 'streams_si.pmtiles', label: 'Siberia' },
-      { id: 'as', file: 'streams_as.pmtiles', label: 'Asia' },
-      { id: 'au', file: 'streams_au.pmtiles', label: 'Australia & Oceania' },
-      { id: 'sa', file: 'streams_sa.pmtiles', label: 'South America' },
-      { id: 'na', file: 'streams_na.pmtiles', label: 'North America' },
-      { id: 'ar', file: 'streams_ar.pmtiles', label: 'American Arctic' },
-      { id: 'gr', file: 'streams_gr.pmtiles', label: 'Greenland' }
-    ];
+   { id: 't1', file: 'streams_t1.pmtiles', label: 'Global T1' },
+   { id: 't2', file: 'streams_t2.pmtiles', label: 'Global T2' },
+   { id: 'af', file: 'streams_t3t4t5_af.pmtiles', label: 'Africa' },
+   { id: 'eu', file: 'streams_t3t4t5_eu.pmtiles', label: 'Europe' },
+   { id: 'si', file: 'streams_t3t4t5_si.pmtiles', label: 'Siberia' },
+   { id: 'as', file: 'streams_t3t4t5_as.pmtiles', label: 'Asia' },
+   { id: 'au', file: 'streams_t3t4t5_au.pmtiles', label: 'Australia & Oceania' },
+   { id: 'sa', file: 'streams_t3t4t5_sa.pmtiles', label: 'South America' },
+   { id: 'na', file: 'streams_t3t4t5_na.pmtiles', label: 'North America' },
+   { id: 'ar', file: 'streams_t3t4t5_ar.pmtiles', label: 'American Arctic' },
+   { id: 'gr', file: 'streams_t3t4t5_gr.pmtiles', label: 'Greenland' }
+ ];
 
     // 9 continental regions for L11 detailed basins
     const BASIN_REGIONS = [
