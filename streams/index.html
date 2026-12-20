@@ -214,7 +214,7 @@
         url: `pmtiles://${coarseUrl}`
       });
 
-      // Near-invisible hit-test layer (opacity > 0 so MapLibre renders & queries it)
+      // Near-invisible hit-test layer so MapLibre renders & queries it
       map.addLayer({
         id: 'basins-coarse-hit',
         type: 'fill',
@@ -223,7 +223,36 @@
         paint: { 'fill-color': '#000000', 'fill-opacity': 0.001 }
       });
 
-      // A2. 9 Regional Detailed Basins (near-invisible query layers; tiles only fetched when filtered)
+      // A2. Visible Upstream Coarse Basins (all upstream coarse polygons except C0)
+      map.addLayer({
+        id: 'basins-coarse-up',
+        type: 'fill',
+        source: 'src-basins-coarse',
+        'source-layer': 'basins_coarse',
+        filter: NO_MATCH_FILTER,
+        paint: {
+          'fill-color': '#f59e0b',
+          'fill-opacity': 0.24,
+          'fill-antialias': false
+        }
+      });
+
+      // A3. Coarse C0 fallback (only visible below z6; automatically hides at z6+ when detail tiles load)
+      map.addLayer({
+        id: 'basins-coarse-c0',
+        type: 'fill',
+        source: 'src-basins-coarse',
+        'source-layer': 'basins_coarse',
+        maxzoom: 6,
+        filter: NO_MATCH_FILTER,
+        paint: {
+          'fill-color': '#f59e0b',
+          'fill-opacity': 0.24,
+          'fill-antialias': false
+        }
+      });
+
+      // A4. 9 Regional Detailed Basins (rendered natively on GPU at z6+ — never clips on pan/zoom)
       for (const reg of BASIN_REGIONS) {
         const regUrl = new URL(`${PMTILES_BASE}/${reg.file}`, window.location.href).href;
         const srcId = `src-basins-${reg.id}`;
@@ -241,51 +270,13 @@
           source: srcId,
           'source-layer': 'basins',
           filter: NO_MATCH_BASIN_FILTER,
-          paint: { 'fill-color': '#000000', 'fill-opacity': 0.001 }
+          paint: {
+            'fill-color': '#f59e0b',
+            'fill-opacity': 0.24,
+            'fill-antialias': false
+          }
         });
       }
-
-      // A3. Visible Upstream Coarse Basins (all upstream coarse polygons except C0 on stream click)
-      map.addLayer({
-        id: 'basins-coarse-up',
-        type: 'fill',
-        source: 'src-basins-coarse',
-        'source-layer': 'basins_coarse',
-        filter: NO_MATCH_FILTER,
-        paint: {
-          'fill-color': '#f59e0b',
-          'fill-opacity': 0.24,
-          'fill-antialias': false
-        }
-      });
-
-      // A4. Turf-dissolved local sub-basin inside C0
-      map.addSource('src-dissolved-basin', {
-        type: 'geojson',
-        data: EMPTY_FC
-      });
-
-      map.addLayer({
-        id: 'basins-dissolved-fill',
-        type: 'fill',
-        source: 'src-dissolved-basin',
-        paint: {
-          'fill-color': '#f59e0b',
-          'fill-opacity': 0.24,
-          'fill-antialias': false
-        }
-      });
-
-      map.addLayer({
-        id: 'basins-dissolved-line',
-        type: 'line',
-        source: 'src-dissolved-basin',
-        paint: {
-          'line-color': '#d97706',
-          'line-width': 1.5,
-          'line-opacity': 0.85
-        }
-      });
 
       // A5. Optional green outlines for all coarse basins (toggled by checkbox)
       map.addLayer({
@@ -307,6 +298,7 @@
           'line-opacity': 0.75
         }
       });
+
 
       // =====================================================================
       // B. STREAM LINE LAYERS (on top of basin fills)
@@ -469,16 +461,16 @@
       };
     }
 
-    function clearBasinDisplay() {
-      basinRequestToken++;
+   function clearBasinDisplay() {
       if (map.getLayer('basins-coarse-up')) {
         map.setFilter('basins-coarse-up', NO_MATCH_FILTER);
+      }
+      if (map.getLayer('basins-coarse-c0')) {
+        map.setFilter('basins-coarse-c0', NO_MATCH_FILTER);
       }
       for (const id of detailBasinLayerIds) {
         if (map.getLayer(id)) map.setFilter(id, NO_MATCH_BASIN_FILTER);
       }
-      const src = map.getSource('src-dissolved-basin');
-      if (src) src.setData(EMPTY_FC);
     }
 
     function dissolveFeatures(features) {
@@ -525,8 +517,8 @@
             ['==', ['get', 'id'], coarse.id],
             [
               'all',
-              ['>', ['get', 'min_w'], 0],
-              ['>=', ['get', 'min_w'], coarse.min_w],
+              ['>', ['get', 'max_w'], 0],
+              ['>=', ['get', 'max_w'], coarse.min_w],
               ['<=', ['get', 'max_w'], coarse.max_w]
             ]
           ]);
@@ -541,12 +533,12 @@
 
       if (min_w <= 0 || max_w <= 0) return;
 
-      // Case 2: Stream clicked, but no coarse polygon found under click -> coarse range fallback
+      // Case 2: Stream clicked, no coarse polygon under click -> coarse range fallback
       if (!coarse) {
         map.setFilter('basins-coarse-up', [
           'all',
-          ['>', ['get', 'min_w'], 0],
-          ['>=', ['get', 'min_w'], min_w],
+          ['>', ['get', 'max_w'], 0],
+          ['>=', ['get', 'max_w'], min_w],
           ['<=', ['get', 'max_w'], max_w]
         ]);
         lastClicked.basinStatus = 'Coarse upstream basins';
@@ -554,71 +546,46 @@
         return;
       }
 
-      // Case 3: Stream clicked inside coarse polygon C0
-      // 3a. Show all OTHER upstream coarse polygons on the GPU (excluding C0)
-      const otherCoarseFilter = [
+      // Case 3: Two-tier GPU watershed
+      // 3a. All OTHER upstream coarse polygons (excluding C0)
+      map.setFilter('basins-coarse-up', [
         'all',
-        ['>', ['get', 'min_w'], 0],
-        ['>=', ['get', 'min_w'], min_w],
+        ['>', ['get', 'max_w'], 0],
+        ['>=', ['get', 'max_w'], min_w],
         ['<=', ['get', 'max_w'], max_w],
         ['!=', ['get', 'id'], coarse.id]
-      ];
-      map.setFilter('basins-coarse-up', otherCoarseFilter);
-
-      // 3b. Query detailed polygons inside C0 (pid == C0.id) matching [min_w, max_w]
-      const regCode = REGION_BY_DIGIT[String(coarse.id).charAt(0)];
-      const detailLayerId = regCode ? `basins-detail-query-${regCode}` : null;
-
-      if (!detailLayerId || !map.getLayer(detailLayerId)) {
-        map.setFilter('basins-coarse-up', [
-          'any',
-          otherCoarseFilter,
-          ['==', ['get', 'id'], coarse.id]
-        ]);
-        return;
-      }
-
-      map.setFilter(detailLayerId, [
-        'all',
-        ['==', ['get', 'pid'], coarse.id],
-        ['has', 'max_w'],
-        ['>=', ['get', 'max_w'], min_w],
-        ['<=', ['get', 'max_w'], max_w]
       ]);
 
-      const token = ++basinRequestToken;
-      lastClicked.basinStatus = 'Dissolving local sub-basin...';
-      updateInfoBox();
+      // 3b. Show C0 on coarse layer ONLY below z6 (layer has maxzoom: 6)
+      map.setFilter('basins-coarse-c0', ['==', ['get', 'id'], coarse.id]);
 
-      // Wait for the filtered regional detail tiles to finish loading, then dissolve with Turf.js
-      map.once('idle', () => {
-        if (token !== basinRequestToken || !lastClicked) return;
-
-        const detailFeats = map.queryRenderedFeatures({ layers: [detailLayerId] });
-        if (detailFeats.length > 0) {
-          const dissolved = dissolveFeatures(detailFeats);
-          if (dissolved) {
-            map.getSource('src-dissolved-basin').setData({
-              type: 'FeatureCollection',
-              features: [dissolved]
-            });
-            lastClicked.basinStatus = `Dissolved ${detailFeats.length} detail pieces + upstream coarse`;
-            updateInfoBox();
-            return;
-          }
-        }
-
-        // Fallback (e.g., zoomed out below z6 where detail tiles aren't loaded yet): include C0
+      // 3c. Show matching detailed polygons inside C0 at z6+ natively on GPU
+      const regCode = REGION_BY_DIGIT[String(coarse.id).charAt(0)];
+      const detailLayerId = regCode ? `basins-detail-query-${regCode}` : null;
+      if (detailLayerId && map.getLayer(detailLayerId)) {
+        map.setFilter(detailLayerId, [
+          'all',
+          ['==', ['get', 'pid'], coarse.id],
+          ['has', 'max_w'],
+          ['>=', ['get', 'max_w'], min_w],
+          ['<=', ['get', 'max_w'], max_w]
+        ]);
+        lastClicked.basinStatus = 'Detailed sub-basin (z6+) + upstream coarse';
+      } else {
         map.setFilter('basins-coarse-up', [
           'any',
-          otherCoarseFilter,
-          ['==', ['get', 'id'], coarse.id]
+          ['==', ['get', 'id'], coarse.id],
+          [
+            'all',
+            ['>', ['get', 'max_w'], 0],
+            ['>=', ['get', 'max_w'], min_w],
+            ['<=', ['get', 'max_w'], max_w]
+          ]
         ]);
-        lastClicked.basinStatus = 'Coarse fallback (zoom to z6+ for detailed sub-basin)';
-        updateInfoBox();
-      });
+        lastClicked.basinStatus = 'Coarse upstream basins';
+      }
+      updateInfoBox();
     }
-
     function clearHoverHighlight() {
       if (!lastHovered) return;
       const prevLayer = `streams-hover-${lastHovered.arcId}`;
