@@ -66,7 +66,14 @@
         <span>Show watershed polygon</span>
       </label>
       <label class="flex items-center gap-1.5 cursor-pointer text-slate-700">
-        <input id="toggle-hover" type="checkbox" checked class="rounded" />
+        <input id="toggle-coarse-outline" type="checkbox" class="rounded" />
+        <span class="flex items-center gap-1.5">
+          Show coarse basin outlines
+          <span class="inline-block w-3 h-0.5 bg-green-600"></span>
+        </span>
+      </label>
+      <label class="flex items-center gap-1.5 cursor-pointer text-slate-700">
+        <input id="toggle-hover" type="checkbox" class="rounded" />
         <span>Highlight stream on hover before clicking</span>
       </label>
       <button id="btn-clear"
@@ -277,6 +284,27 @@
           'line-color': '#d97706',
           'line-width': 1.5,
           'line-opacity': 0.85
+        }
+      });
+
+      // A5. Optional green outlines for all coarse basins (toggled by checkbox)
+      map.addLayer({
+        id: 'basins-coarse-outline',
+        type: 'line',
+        source: 'src-basins-coarse',
+        'source-layer': 'basins_coarse',
+        layout: {
+          visibility: document.getElementById('toggle-coarse-outline').checked ? 'visible' : 'none'
+        },
+        paint: {
+          'line-color': '#16a34a',
+          'line-width': [
+            'interpolate', ['linear'], ['zoom'],
+            2, 0.5,
+            6, 1.0,
+            10, 1.5
+          ],
+          'line-opacity': 0.75
         }
       });
 
@@ -745,6 +773,16 @@
 
     document.getElementById('toggle-basin').addEventListener('change', () => {
       updateBasinWatershed();
+    });
+
+    document.getElementById('toggle-coarse-outline').addEventListener('change', (e) => {
+      if (map.getLayer('basins-coarse-outline')) {
+        map.setLayoutProperty(
+          'basins-coarse-outline',
+          'visibility',
+          e.target.checked ? 'visible' : 'none'
+        );
+      }
     });
 
     document.getElementById('toggle-hover').addEventListener('change', (e) => {
