@@ -150,8 +150,7 @@
     const REGION_BY_DIGIT = Object.fromEntries(BASIN_REGIONS.map((r) => [r.digit, r.id]));
 
     const NO_MATCH_FILTER = ['==', ['get', 'min_w'], -1];
-    const NO_MATCH_BASIN_FILTER = ['==', ['get', 'min_w'], -1];
-
+    const NO_MATCH_BASIN_FILTER = ['==', ['get', 'max_w'], -1];
     const baseLayerIds = [];
     const upLayerIds = [];
     const downLayerIds = [];
@@ -588,24 +587,33 @@
 
       const { min_w, max_w, l5, l7, clickedBasinDirectly } = lastClicked;
 
-      const rangeFilter = [
-        'all',
-        ['>', ['get', 'min_w'], 0],
-        ['>=', ['get', 'min_w'], min_w],
-        ['<=', ['get', 'min_w'], max_w]
-      ];
+      // L5 and L7 include min_w (matches your QGIS query)
+   const rangeFilter = [
+     'all',
+     ['>', ['get', 'min_w'], 0],
+     ['>=', ['get', 'min_w'], min_w],
+     ['<=', ['get', 'min_w'], max_w]
+   ];
 
-      // Diagnostic test mode: ignore L5/L7 parent filters and draw matching L11 directly
-      if (document.getElementById('toggle-flat-l11').checked && !clickedBasinDirectly) {
-        if (min_w > 0 && max_w > 0) {
-          for (const id of l11UpLayerIds) {
-            if (map.getLayer(id)) map.setFilter(id, rangeFilter);
-          }
-          lastClicked.basinStatus = 'TEST: Flat L11 only (all regions, pid ignored)';
-        }
-        updateInfoBox();
-        return;
-      }
+   // L11 PMTiles only stores pid and max_w (no min_w field)
+   const rangeFilterL11 = [
+     'all',
+     ['>', ['get', 'max_w'], 0],
+     ['>=', ['get', 'max_w'], min_w],
+     ['<=', ['get', 'max_w'], max_w]
+   ];
+
+   // Diagnostic test mode: ignore L5/L7 parent filters and draw matching L11 directly
+   if (document.getElementById('toggle-flat-l11').checked && !clickedBasinDirectly) {
+     if (min_w > 0 && max_w > 0) {
+       for (const id of l11UpLayerIds) {
+         if (map.getLayer(id)) map.setFilter(id, rangeFilterL11);
+       }
+       lastClicked.basinStatus = 'TEST: Flat L11 only (all regions, pid ignored)';
+     }
+     updateInfoBox();
+     return;
+   }
 
       // Case 1: Clicked an L5 basin directly (no stream clicked) -> show L5 at all zooms
       if (clickedBasinDirectly && l5) {
