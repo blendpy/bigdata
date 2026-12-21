@@ -21,7 +21,7 @@
   <div id="map"></div>
 
   <!-- Control Panel -->
-  <div class="absolute top-3 left-3 z-10 w-80 bg-white/95 backdrop-blur rounded-lg shadow-lg border border-slate-200 p-4 text-xs space-y-3">
+  <div class="absolute top-3 left-3 z-10 w-80 max-h-[calc(100vh-1.5rem)] overflow-y-auto bg-white/95 backdrop-blur rounded-lg shadow-lg border border-slate-200 p-4 text-xs space-y-3">
     <div class="flex items-center justify-between border-b border-slate-200 pb-2">
       <h1 class="font-bold text-sm text-slate-900">Streams &amp; Watersheds</h1>
       <span id="zoom-badge" class="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-mono font-semibold">z2.2 · L5</span>
@@ -67,6 +67,10 @@
         <input id="toggle-basin" type="checkbox" checked class="rounded" />
         <span>Show watershed polygon (Nested L5/L7/L11)</span>
       </label>
+      <label class="flex items-center gap-1.5 cursor-pointer text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-1">
+        <input id="toggle-flat-l11" type="checkbox" class="rounded" />
+        <span>Test: Show L11 only (ignore L5/L7 pid)</span>
+      </label>
       <label class="flex items-center gap-1.5 cursor-pointer text-slate-700">
         <input id="toggle-coarse-outline" type="checkbox" class="rounded" />
         <span class="flex items-center gap-1.5">
@@ -98,6 +102,9 @@
     <div id="info-box" class="bg-slate-50 border border-slate-200 rounded p-2 font-mono text-[11px] text-slate-700 leading-relaxed">
       Click near any stream on the map to trace its watershed and downstream path.
     </div>
+
+    <!-- Plain-English Basin Diagnostic -->
+    <div id="diag-box" class="hidden bg-slate-50 border border-slate-200 rounded p-2 font-mono text-[10px] text-slate-700 leading-snug space-y-1 break-words"></div>
   </div>
 
   <script>
@@ -574,7 +581,10 @@
         document.getElementById('toggle-basin').checked &&
         (selectionMode === 'watershed' || selectionMode === 'both');
 
-      if (!lastClicked || !showBasin) return;
+      if (!lastClicked || !showBasin) {
+        updateBasinDiagnostic();
+        return;
+      }
 
       const { min_w, max_w, l5, l7, clickedBasinDirectly } = lastClicked;
 
@@ -584,6 +594,18 @@
         ['>=', ['get', 'min_w'], min_w],
         ['<=', ['get', 'min_w'], max_w]
       ];
+
+      // Diagnostic test mode: ignore L5/L7 parent filters and draw matching L11 directly
+      if (document.getElementById('toggle-flat-l11').checked && !clickedBasinDirectly) {
+        if (min_w > 0 && max_w > 0) {
+          for (const id of l11UpLayerIds) {
+            if (map.getLayer(id)) map.setFilter(id, rangeFilter);
+          }
+          lastClicked.basinStatus = 'TEST: Flat L11 only (all regions, pid ignored)';
+        }
+        updateInfoBox();
+        return;
+      }
 
       // Case 1: Clicked an L5 basin directly (no stream clicked) -> show L5 at all zooms
       if (clickedBasinDirectly && l5) {
@@ -660,6 +682,7 @@
         for (const id of upLayerIds) map.setFilter(id, NO_MATCH_FILTER);
         for (const id of downLayerIds) map.setFilter(id, NO_MATCH_FILTER);
         clearBasinDisplay();
+        updateBasinDiagnostic();
         return;
       }
 
@@ -689,10 +712,110 @@
       updateInfoBox();
     }
 
+    function updateBasinDiagnostic() {
+      const box = document.getElementById('diag-box');
+      if (!box) return;
+      if (!lastClicked) {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+        return;
+      }
+
+      box.classList.remove('hidden');
+      const { min_w, max_w, l5, l7, clickedBasinDirectly } = lastClicked;
+      if (clickedBasinDirectly) {
+        box.innerHTML = '<div class="text-slate-500">Clicked L5 basin directly (no stream).</div>';
+        return;
+      }
+
+      const z = map.getZoom();
+
+      function inspectTier(label, srcId, sourceLayer, targetPid, expectPid) {
+        if (!map.getSource(srcId)) {
+          return `<div><b>${label}:</b> source not found</div>`;
+        }
+        const feats = map.querySourceFeatures(srcId, { sourceLayer });
+        if (!feats.length) {
+          const hint =
+            label === 'L7' && z < 5 ? ' (zoom to z5+)' :
+            label.startsWith('L11') && z < 7 ? ' (zoom to z7+)' :
+            ' (no tiles loaded in view)';
+          return `<div><b>${label}:</b> 0 loaded${hint}</div>`;
+        }
+
+        const seenLoaded = new Set();
+        const seenMin = new Set();
+        const seenPidExact = new Set();
+        const seenPidText = new Set();
+        const seenBoth = new Set();
+        let fallbackIdx = 0;
+        let sample = null;
+
+        for (const f of feats) {
+          const p = f.properties || {};
+          if (!sample) sample = p;
+          const k = p.id != null ? String(p.id) : `row_${fallbackIdx++}`;
+          seenLoaded.add(k);
+
+          const mw = Number(p.min_w);
+          const inRange = Number.isFinite(mw) && mw > 0 && mw >= min_w && mw <= max_w;
+          if (inRange) seenMin.add(k);
+
+          if (expectPid && targetPid != null) {
+            const exact = p.pid === targetPid;
+            const asText = p.pid != null && String(p.pid) === String(targetPid);
+            if (exact) seenPidExact.add(k);
+            if (asText) seenPidText.add(k);
+            if (inRange && exact) seenBoth.add(k);
+          }
+        }
+
+        let line = `<div><b>${label}:</b> ${seenLoaded.size} loaded | <b>min_w match:</b> ${seenMin.size}`;
+        if (expectPid && targetPid != null) {
+          line += ` | <b>pid==${targetPid}:</b> ${seenPidExact.size}`;
+          if (seenPidText.size !== seenPidExact.size) {
+            line += ` (text: ${seenPidText.size})`;
+          }
+          line += ` | <b>both:</b> ${seenBoth.size}`;
+        }
+        line += '</div>';
+
+        const keys = Object.keys(sample || {});
+        const checkKeys = expectPid ? ['id', 'pid', 'min_w', 'max_w'] : ['id', 'min_w', 'max_w'];
+        const typeStr = checkKeys
+          .map((k) => (k in sample ? `${k}:${typeof sample[k]}=${sample[k]}` : `${k}:MISSING`))
+          .join(', ');
+        line += `<div class="text-[9.5px] text-slate-500 pl-2">fields: ${keys.join(', ')}<br/>sample: ${typeStr}</div>`;
+        return line;
+      }
+
+      const rows = [
+        inspectTier('L5', 'src-basins-l5', 'basins_l5', null, false),
+        inspectTier('L7', 'src-basins-l7', 'basins_l7', l5 ? l5.id : null, true)
+      ];
+
+      const regCode = l7
+        ? REGION_BY_DIGIT[String(l7.id).charAt(0)]
+        : l5
+        ? REGION_BY_DIGIT[String(l5.id).charAt(0)]
+        : null;
+
+      if (regCode) {
+        rows.push(inspectTier(`L11-${regCode}`, `src-basins-l11-${regCode}`, 'basins_l11', l7 ? l7.id : null, true));
+      } else {
+        rows.push('<div><b>L11:</b> no region matched L5/L7 ID</div>');
+      }
+
+      box.innerHTML =
+        `<div class="font-semibold text-slate-700 border-b border-slate-200 pb-0.5">Loaded Tile Diagnostic (z${z.toFixed(1)}):</div>` +
+        rows.join('');
+    }
+
     function updateInfoBox() {
       const box = document.getElementById('info-box');
       if (!lastClicked) {
         box.innerHTML = 'Click near any stream on the map to trace its watershed and downstream path.';
+        updateBasinDiagnostic();
         return;
       }
       const { min_w, max_w, up, sourceLabel, l5, l7, basinStatus } = lastClicked;
@@ -711,6 +834,8 @@
         `<div><b>UPLAND_SKM:</b> ${Number(up).toLocaleString()} km&sup2;</div>` +
         basinLine +
         `<div class="mt-1 pt-1 border-t border-slate-200 text-[10px] text-slate-500">Mode: <b>${selectionMode.toUpperCase()}</b></div>`;
+
+      updateBasinDiagnostic();
     }
 
     // Forgiving click handler: 16px stream search + L5/L7 basin lookup
@@ -776,6 +901,10 @@
     });
 
     document.getElementById('toggle-basin').addEventListener('change', () => {
+      updateBasinWatershed();
+    });
+
+    document.getElementById('toggle-flat-l11').addEventListener('change', () => {
       updateBasinWatershed();
     });
 
