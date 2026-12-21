@@ -156,13 +156,14 @@
     const upLayerIds = [];
     const downLayerIds = [];
 
+    const l11HitLayerIds = [];
     const l11UpLayerIds = [];
     const l5OutlineLayerIds = ['basins-l5-outline'];
     const l7OutlineLayerIds = ['basins-l7-outline'];
     const l11OutlineLayerIds = [];
 
     let selectionMode = 'both'; // 'watershed' | 'downstream' | 'both'
-    let lastClicked = null;     // { min_w, max_w, up, sourceLabel, l5, l7, clickedBasinDirectly, basinStatus }
+    let lastClicked = null;     // { min_w, max_w, up, sourceLabel, l5, l7, l11, clickedBasinDirectly, usedL11Fallback, basinStatus }
 
     const map = new maplibregl.Map({
       container: 'map',
@@ -350,12 +351,23 @@
       for (const reg of BASIN_REGIONS) {
         const l11Url = new URL(`${PMTILES_BASE}/basins_l11_${reg.id}.pmtiles`, window.location.href).href;
         const srcId = `src-basins-l11-${reg.id}`;
+        const hitId = `basins-l11-hit-${reg.id}`;
         const upId = `basins-l11-up-${reg.id}`;
+        l11HitLayerIds.push(hitId);
         l11UpLayerIds.push(upId);
 
         map.addSource(srcId, {
           type: 'vector',
           url: `pmtiles://${l11Url}`
+        });
+
+        map.addLayer({
+          id: hitId,
+          type: 'fill',
+          source: srcId,
+          'source-layer': 'basins_l11',
+          minzoom: 7,
+          paint: { 'fill-color': '#000000', 'fill-opacity': 0.001 }
         });
 
         map.addLayer({
@@ -472,22 +484,24 @@
       }
     });
 
-    // Screen-pixel distance from point (px, py) to segment (x1, y1)-(x2, y2)
-    function distToSegmentSq(px, py, x1, y1, x2, y2) {
+    // Screen-pixel distance and closest point from (px, py) to segment (x1, y1)-(x2, y2)
+    function distToSegmentSqAndClosest(px, py, x1, y1, x2, y2) {
       const dx = x2 - x1;
       const dy = y2 - y1;
       const lenSq = dx * dx + dy * dy;
-      if (lenSq === 0) return (px - x1) ** 2 + (py - y1) ** 2;
+      if (lenSq === 0) {
+        return { distSq: (px - x1) ** 2 + (py - y1) ** 2, x: x1, y: y1 };
+      }
       let t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
       t = Math.max(0, Math.min(1, t));
       const cx = x1 + t * dx;
       const cy = y1 + t * dy;
-      return (px - cx) ** 2 + (py - cy) ** 2;
+      return { distSq: (px - cx) ** 2 + (py - cy) ** 2, x: cx, y: cy };
     }
 
-    function featurePixelDistance(feat, pt) {
+    function featurePixelMatch(feat, pt) {
       const geom = feat.geometry;
-      if (!geom) return Infinity;
+      if (!geom) return { dist: Infinity, snapPoint: pt };
       const parts =
         geom.type === 'LineString'
           ? [geom.coordinates]
@@ -496,18 +510,24 @@
           : [];
 
       let minSq = Infinity;
+      let bestX = pt.x;
+      let bestY = pt.y;
       for (const coords of parts) {
         for (let i = 0; i < coords.length - 1; i++) {
           const p1 = map.project(coords[i]);
           const p2 = map.project(coords[i + 1]);
-          const dSq = distToSegmentSq(pt.x, pt.y, p1.x, p1.y, p2.x, p2.y);
-          if (dSq < minSq) minSq = dSq;
+          const hit = distToSegmentSqAndClosest(pt.x, pt.y, p1.x, p1.y, p2.x, p2.y);
+          if (hit.distSq < minSq) {
+            minSq = hit.distSq;
+            bestX = hit.x;
+            bestY = hit.y;
+          }
         }
       }
-      return Math.sqrt(minSq);
+      return { dist: Math.sqrt(minSq), snapPoint: new maplibregl.Point(bestX, bestY) };
     }
 
-    // Nearest-stream picker for click selection
+    // Nearest-stream picker for click selection (returns feature + snapped point on the stream)
     function findNearestStream(point, tolerancePx) {
       const bbox = [
         [point.x - tolerancePx, point.y - tolerancePx],
@@ -518,11 +538,15 @@
 
       const ranked = features
         .filter((f) => f.properties.min_w != null && f.properties.max_w != null)
-        .map((f) => ({
-          feat: f,
-          dist: featurePixelDistance(f, point),
-          up: Number(f.properties.up) || 0
-        }));
+        .map((f) => {
+          const m = featurePixelMatch(f, point);
+          return {
+            feat: f,
+            dist: m.dist,
+            snapPoint: m.snapPoint,
+            up: Number(f.properties.up) || 0
+          };
+        });
 
       if (!ranked.length) return null;
 
@@ -532,13 +556,14 @@
         return a.dist - b.dist;
       });
 
-      return ranked[0].feat;
+      return { feat: ranked[0].feat, snapPoint: ranked[0].snapPoint };
     }
 
-    // Read the L5 (all zooms) and L7 (z5+) polygons under the click point
+    // Read the L5 (all zooms), L7 (z5+), and L11 (z7+) polygons under a screen point
     function findBasinsAtPoint(point) {
       let l5 = null;
       let l7 = null;
+      let l11 = null;
 
       if (map.getLayer('basins-l5-hit')) {
         const f5 = map.queryRenderedFeatures(point, { layers: ['basins-l5-hit'] });
@@ -565,7 +590,56 @@
         }
       }
 
-      return { l5, l7 };
+      const preferredReg = l7
+        ? REGION_BY_DIGIT[String(l7.id).charAt(0)]
+        : l5
+        ? REGION_BY_DIGIT[String(l5.id).charAt(0)]
+        : null;
+      const preferredHitId = preferredReg ? `basins-l11-hit-${preferredReg}` : null;
+
+      let f11 = [];
+      if (preferredHitId && map.getLayer(preferredHitId)) {
+        f11 = map.queryRenderedFeatures(point, { layers: [preferredHitId] });
+      }
+      if (!f11.length) {
+        const existingL11Hits = l11HitLayerIds.filter((id) => map.getLayer(id));
+        if (existingL11Hits.length) {
+          f11 = map.queryRenderedFeatures(point, { layers: existingL11Hits });
+        }
+      }
+      if (f11.length) {
+        const p = f11[0].properties || {};
+        l11 = {
+          region: f11[0].layer.id.replace('basins-l11-hit-', ''),
+          id: p.id != null ? Number(p.id) : null,
+          pid: Number(p.pid ?? 0),
+          min_w: Number(p.min_w ?? 0)
+        };
+      }
+
+      return { l5, l7, l11 };
+    }
+
+    function countL11InLoadedTiles(srcId, targetPid, minW, maxW) {
+      if (!map.getSource(srcId)) return { loaded: 0, matches: 0 };
+      const feats = map.querySourceFeatures(srcId, { sourceLayer: 'basins_l11' });
+      if (!feats.length) return { loaded: 0, matches: 0 };
+
+      let matches = 0;
+      for (const f of feats) {
+        const p = f.properties || {};
+        const mw = Number(p.min_w);
+        if (
+          p.pid === targetPid &&
+          Number.isFinite(mw) &&
+          mw > 0 &&
+          mw >= minW &&
+          mw <= maxW
+        ) {
+          matches++;
+        }
+      }
+      return { loaded: feats.length, matches };
     }
 
     function clearBasinDisplay() {
@@ -585,11 +659,13 @@
         (selectionMode === 'watershed' || selectionMode === 'both');
 
       if (!lastClicked || !showBasin) {
+        if (lastClicked) lastClicked.usedL11Fallback = false;
         updateBasinDiagnostic();
         return;
       }
 
-      const { min_w, max_w, l5, l7, clickedBasinDirectly } = lastClicked;
+      const { min_w, max_w, l5, l7, l11, clickedBasinDirectly } = lastClicked;
+      lastClicked.usedL11Fallback = false;
 
       // L5, L7, and rebuilt L11 all include min_w (matches QGIS query)
       const rangeFilter = [
@@ -599,7 +675,7 @@
         ['<=', ['get', 'min_w'], max_w]
       ];
 
-      // Diagnostic test mode: ignore L5/L7 parent filters and draw matching L11 directly
+      // Diagnostic test mode: ignore L5/L7 parent filters and fallback to isolate raw L11 matches
       if (document.getElementById('toggle-flat-l11').checked && !clickedBasinDirectly) {
         if (min_w > 0 && max_w > 0) {
           for (const id of l11UpLayerIds) {
@@ -659,15 +735,37 @@
 
         // 3e. Matching L11 polygons INSIDE C7 (visible at z7+, only target matching region)
         const regCode = REGION_BY_DIGIT[String(l7.id).charAt(0)];
+        const l11SrcId = regCode ? `src-basins-l11-${regCode}` : null;
         const l11LayerId = regCode ? `basins-l11-up-${regCode}` : null;
+
         if (l11LayerId && map.getLayer(l11LayerId)) {
-          map.setFilter(l11LayerId, [
-            'all',
-            ['==', ['get', 'pid'], l7.id],
-            rangeFilter
-          ]);
+          const { loaded, matches } = countL11InLoadedTiles(l11SrcId, l7.id, min_w, max_w);
+          const canFallback =
+            loaded > 0 &&
+            matches === 0 &&
+            l11 &&
+            l11.region === regCode &&
+            (l11.id != null || l11.min_w > 0);
+
+          if (canFallback) {
+            const c11Filter =
+              l11.id != null
+                ? ['==', ['get', 'id'], l11.id]
+                : ['all', ['==', ['get', 'pid'], l11.pid], ['==', ['get', 'min_w'], l11.min_w]];
+            map.setFilter(l11LayerId, c11Filter);
+            lastClicked.usedL11Fallback = true;
+            lastClicked.basinStatus = 'Nested: enclosing L11 fallback (0 min_w matches) + L7(in C5) + L5(upstream)';
+          } else {
+            map.setFilter(l11LayerId, [
+              'all',
+              ['==', ['get', 'pid'], l7.id],
+              rangeFilter
+            ]);
+            lastClicked.basinStatus = 'Nested: L11(in C7) + L7(in C5) + L5(upstream)';
+          }
+        } else {
+          lastClicked.basinStatus = 'Nested: L7(in C5) + L5(upstream)';
         }
-        lastClicked.basinStatus = `Nested: L11(in C7) + L7(in C5) + L5(upstream)`;
       } else {
         // Clicked below z5 so C7 wasn't loaded yet: L7 inside C5 covers z5+ cleanly
         map.setFilter('basins-l7-up', [
@@ -675,7 +773,7 @@
           ['==', ['get', 'pid'], l5.id],
           rangeFilter
         ]);
-        lastClicked.basinStatus = `Nested: L7(in C5) + L5(upstream) — click at z5+ for L11`;
+        lastClicked.basinStatus = 'Nested: L7(in C5) + L5(upstream) — click at z5+ for L11';
       }
 
       updateInfoBox();
@@ -726,7 +824,7 @@
       }
 
       box.classList.remove('hidden');
-      const { min_w, max_w, l5, l7, clickedBasinDirectly } = lastClicked;
+      const { min_w, max_w, l5, l7, l11, clickedBasinDirectly, usedL11Fallback } = lastClicked;
       if (clickedBasinDirectly) {
         box.innerHTML = '<div class="text-slate-500">Clicked L5 basin directly (no stream).</div>';
         return;
@@ -794,6 +892,12 @@
           .map((k) => (k in sample ? `${k}:${typeof sample[k]}=${sample[k]}` : `${k}:MISSING`))
           .join(', ');
         line += `<div class="text-[9.5px] text-slate-500 pl-2">fields: ${keys.join(', ')}<br/>sample: ${typeStr}</div>`;
+        if (label.startsWith('L11') && usedL11Fallback && l11) {
+          const fbDesc = l11.id != null
+            ? `id=${l11.id}`
+            : `pid=${l11.pid}, min_w=${l11.min_w}`;
+          line += `<div class="text-[9.5px] text-amber-700 pl-2">fallback active: enclosing L11 (${fbDesc})</div>`;
+        }
         return line;
       }
 
@@ -826,13 +930,16 @@
         updateBasinDiagnostic();
         return;
       }
-      const { min_w, max_w, up, sourceLabel, l5, l7, basinStatus } = lastClicked;
+      const { min_w, max_w, up, sourceLabel, l5, l7, l11, basinStatus } = lastClicked;
       const basinLine = basinStatus
         ? `<div class="mt-1 pt-1 border-t border-slate-200 text-[10px] text-amber-700"><b>Basin:</b> ${basinStatus}</div>`
         : '';
       const idParts = [];
       if (l5) idParts.push(`<b>L5:</b> ${l5.id}`);
       if (l7) idParts.push(`<b>L7:</b> ${l7.id}`);
+      if (l11) {
+        idParts.push(l11.id != null ? `<b>L11:</b> ${l11.id}` : `<b>L11 min_w:</b> ${l11.min_w.toLocaleString()}`);
+      }
       const idLine = idParts.length ? `<div>${idParts.join(' &nbsp; ')}</div>` : '';
 
       box.innerHTML =
@@ -846,12 +953,21 @@
       updateBasinDiagnostic();
     }
 
-    // Forgiving click handler: 16px stream search + L5/L7 basin lookup
+    // Forgiving click handler: 16px stream search + snapped L5/L7/L11 basin lookup
     map.on('click', (e) => {
-      const streamFeat = findNearestStream(e.point, CLICK_TOLERANCE_PX);
-      const { l5, l7 } = findBasinsAtPoint(e.point);
+      const streamHit = findNearestStream(e.point, CLICK_TOLERANCE_PX);
+      const lookupPoint = streamHit ? streamHit.snapPoint : e.point;
+      let { l5, l7, l11 } = findBasinsAtPoint(lookupPoint);
 
-      if (streamFeat) {
+      if (streamHit && (!l5 || !l7 || !l11)) {
+        const raw = findBasinsAtPoint(e.point);
+        if (!l5) l5 = raw.l5;
+        if (!l7) l7 = raw.l7;
+        if (!l11) l11 = raw.l11;
+      }
+
+      if (streamHit) {
+        const streamFeat = streamHit.feat;
         const props = streamFeat.properties;
         const arcId = streamFeat.layer.id.replace('streams-base-', '');
         const arcInfo = ARCHIVE_BY_ID[arcId];
@@ -863,7 +979,9 @@
           sourceLabel: arcInfo ? `${arcInfo.label} (${arcInfo.file})` : arcId,
           l5,
           l7,
+          l11,
           clickedBasinDirectly: false,
+          usedL11Fallback: false,
           basinStatus: ''
         };
         applySelectionFilters();
@@ -877,11 +995,31 @@
             sourceLabel: 'basins_l5.pmtiles',
             l5,
             l7: null,
+            l11: null,
             clickedBasinDirectly: true,
+            usedL11Fallback: false,
             basinStatus: ''
           };
           applySelectionFilters();
         }
+      }
+    });
+
+    // If an L11 0-match fallback fired while zoomed in and panning/zooming loads real matches, switch back
+    map.on('moveend', () => {
+      if (!lastClicked || lastClicked.clickedBasinDirectly || !lastClicked.usedL11Fallback) return;
+      if (document.getElementById('toggle-flat-l11').checked) return;
+      if (!lastClicked.l7) return;
+      const regCode = REGION_BY_DIGIT[String(lastClicked.l7.id).charAt(0)];
+      if (!regCode) return;
+      const { loaded, matches } = countL11InLoadedTiles(
+        `src-basins-l11-${regCode}`,
+        lastClicked.l7.id,
+        lastClicked.min_w,
+        lastClicked.max_w
+      );
+      if (loaded > 0 && matches > 0) {
+        updateBasinWatershed();
       }
     });
 
