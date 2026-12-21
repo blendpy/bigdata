@@ -11,6 +11,10 @@
   <style>
     body, html { margin: 0; padding: 0; height: 100%; overflow: hidden; }
     #map { position: absolute; inset: 0; }
+    #map .maplibregl-canvas-container.maplibregl-interactive,
+    #map .maplibregl-canvas {
+      cursor: crosshair;
+    }
   </style>
 </head>
 <body class="font-sans text-slate-800">
