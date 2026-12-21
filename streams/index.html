@@ -150,7 +150,7 @@
     const REGION_BY_DIGIT = Object.fromEntries(BASIN_REGIONS.map((r) => [r.digit, r.id]));
 
     const NO_MATCH_FILTER = ['==', ['get', 'min_w'], -1];
-    const NO_MATCH_BASIN_FILTER = ['==', ['get', 'max_w'], -1];
+    const NO_MATCH_BASIN_FILTER = ['==', ['get', 'min_w'], -1];
 
     const baseLayerIds = [];
     const upLayerIds = [];
@@ -591,7 +591,7 @@
 
       const { min_w, max_w, l5, l7, clickedBasinDirectly } = lastClicked;
 
-      // L5 and L7 include min_w (matches QGIS query)
+      // L5, L7, and rebuilt L11 all include min_w (matches QGIS query)
       const rangeFilter = [
         'all',
         ['>', ['get', 'min_w'], 0],
@@ -599,19 +599,11 @@
         ['<=', ['get', 'min_w'], max_w]
       ];
 
-      // L11 PMTiles only stores pid and max_w (no min_w field)
-      const rangeFilterL11 = [
-        'all',
-        ['>', ['get', 'max_w'], 0],
-        ['>=', ['get', 'max_w'], min_w],
-        ['<=', ['get', 'max_w'], max_w]
-      ];
-
       // Diagnostic test mode: ignore L5/L7 parent filters and draw matching L11 directly
       if (document.getElementById('toggle-flat-l11').checked && !clickedBasinDirectly) {
         if (min_w > 0 && max_w > 0) {
           for (const id of l11UpLayerIds) {
-            if (map.getLayer(id)) map.setFilter(id, rangeFilterL11);
+            if (map.getLayer(id)) map.setFilter(id, rangeFilter);
           }
           lastClicked.basinStatus = 'TEST: Flat L11 only (all regions, pid ignored)';
         }
@@ -672,7 +664,7 @@
           map.setFilter(l11LayerId, [
             'all',
             ['==', ['get', 'pid'], l7.id],
-            rangeFilterL11
+            rangeFilter
           ]);
         }
         lastClicked.basinStatus = `Nested: L11(in C7) + L7(in C5) + L5(upstream)`;
@@ -793,7 +785,11 @@
         line += '</div>';
 
         const keys = Object.keys(sample || {});
-        const checkKeys = expectPid ? ['id', 'pid', 'min_w', 'max_w'] : ['id', 'min_w', 'max_w'];
+        const checkKeys = !expectPid
+          ? ['id', 'min_w', 'max_w']
+          : label.startsWith('L11')
+          ? ['pid', 'min_w']
+          : ['id', 'pid', 'min_w', 'max_w'];
         const typeStr = checkKeys
           .map((k) => (k in sample ? `${k}:${typeof sample[k]}=${sample[k]}` : `${k}:MISSING`))
           .join(', ');
@@ -813,7 +809,7 @@
         : null;
 
       if (regCode) {
-        rows.push(inspectTier(`L11-${regCode}`, `src-basins-l11-${regCode}`, 'basins_l11', l7 ? l7.id : null, true, 'max_w'));
+        rows.push(inspectTier(`L11-${regCode}`, `src-basins-l11-${regCode}`, 'basins_l11', l7 ? l7.id : null, true));
       } else {
         rows.push('<div><b>L11:</b> no region matched L5/L7 ID</div>');
       }
