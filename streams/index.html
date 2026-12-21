@@ -74,6 +74,20 @@
           <span class="inline-block w-3 h-0.5 bg-green-600"></span>
         </span>
       </label>
+      <label class="flex items-center gap-1.5 cursor-pointer text-slate-700">
+        <input id="toggle-l7-outline" type="checkbox" class="rounded" />
+        <span class="flex items-center gap-1.5">
+          Show L7 basin outlines (z5+)
+          <span class="inline-block w-3 h-0.5 bg-violet-600"></span>
+        </span>
+      </label>
+      <label class="flex items-center gap-1.5 cursor-pointer text-slate-700">
+        <input id="toggle-l11-outline" type="checkbox" class="rounded" />
+        <span class="flex items-center gap-1.5">
+          Show L11 basin outlines (z7+)
+          <span class="inline-block w-3 h-0.5 bg-slate-800"></span>
+        </span>
+      </label>
       <button id="btn-clear"
         class="w-full bg-slate-200 hover:bg-slate-300 text-slate-800 font-semibold py-1.5 rounded transition">
         Clear Selection
@@ -136,7 +150,9 @@
     const downLayerIds = [];
 
     const l11UpLayerIds = [];
-    const basinOutlineLayerIds = ['basins-l5-outline'];
+    const l5OutlineLayerIds = ['basins-l5-outline'];
+    const l7OutlineLayerIds = ['basins-l7-outline'];
+    const l11OutlineLayerIds = [];
 
     let selectionMode = 'both'; // 'watershed' | 'downstream' | 'both'
     let lastClicked = null;     // { min_w, max_w, up, sourceLabel, l5, l7, clickedBasinDirectly, basinStatus }
@@ -205,6 +221,28 @@
       'line-opacity': 0.75
     };
 
+    const L7_OUTLINE_PAINT = {
+      'line-color': '#7c3aed',
+      'line-width': [
+        'interpolate', ['linear'], ['zoom'],
+        5, 0.6,
+        8, 1.0,
+        12, 1.4
+      ],
+      'line-opacity': 0.75
+    };
+
+    const L11_OUTLINE_PAINT = {
+      'line-color': '#1e293b',
+      'line-width': [
+        'interpolate', ['linear'], ['zoom'],
+        7, 0.4,
+        10, 0.8,
+        13, 1.2
+      ],
+      'line-opacity': 0.65
+    };
+
     function getActiveTierLabel(z) {
       if (z < 5) return 'L5';
       if (z < 7) return 'L7';
@@ -212,7 +250,9 @@
     }
 
     map.on('load', () => {
-      const outlineVis = document.getElementById('toggle-coarse-outline').checked ? 'visible' : 'none';
+      const l5OutlineVis = document.getElementById('toggle-coarse-outline').checked ? 'visible' : 'none';
+      const l7OutlineVis = document.getElementById('toggle-l7-outline').checked ? 'visible' : 'none';
+      const l11OutlineVis = document.getElementById('toggle-l11-outline').checked ? 'visible' : 'none';
 
       // =====================================================================
       // A. NESTED 3-TIER BASIN POLYGON LAYERS (underneath all streams)
@@ -255,16 +295,6 @@
         maxzoom: 5,
         filter: NO_MATCH_BASIN_FILTER,
         paint: BASIN_FILL_PAINT
-      });
-
-      // Optional green L5 outlines (visible at all zooms)
-      map.addLayer({
-        id: 'basins-l5-outline',
-        type: 'line',
-        source: 'src-basins-l5',
-        'source-layer': 'basins_l5',
-        layout: { visibility: outlineVis },
-        paint: BASIN_OUTLINE_PAINT
       });
 
       // A2. Tier 2: Global L7 Mid Basins
@@ -329,8 +359,44 @@
         });
       }
 
+      // A4. Optional basin outlines (on top of all fills, underneath streams)
+      //     Drawn L11 -> L7 -> L5 so coarser borders remain crisp when combined
+      for (const reg of BASIN_REGIONS) {
+        const l11OutId = `basins-l11-outline-${reg.id}`;
+        l11OutlineLayerIds.push(l11OutId);
+
+        map.addLayer({
+          id: l11OutId,
+          type: 'line',
+          source: `src-basins-l11-${reg.id}`,
+          'source-layer': 'basins_l11',
+          minzoom: 7,
+          layout: { visibility: l11OutlineVis },
+          paint: L11_OUTLINE_PAINT
+        });
+      }
+
+      map.addLayer({
+        id: 'basins-l7-outline',
+        type: 'line',
+        source: 'src-basins-l7',
+        'source-layer': 'basins_l7',
+        minzoom: 5,
+        layout: { visibility: l7OutlineVis },
+        paint: L7_OUTLINE_PAINT
+      });
+
+      map.addLayer({
+        id: 'basins-l5-outline',
+        type: 'line',
+        source: 'src-basins-l5',
+        'source-layer': 'basins_l5',
+        layout: { visibility: l5OutlineVis },
+        paint: BASIN_OUTLINE_PAINT
+      });
+
       // =====================================================================
-      // B. STREAM LINE LAYERS (on top of basin fills)
+      // B. STREAM LINE LAYERS (on top of basin fills & outlines)
       // =====================================================================
 
       // 1. Register all 11 PMTiles stream sources and base layers
@@ -715,7 +781,21 @@
 
     document.getElementById('toggle-coarse-outline').addEventListener('change', (e) => {
       const vis = e.target.checked ? 'visible' : 'none';
-      for (const id of basinOutlineLayerIds) {
+      for (const id of l5OutlineLayerIds) {
+        if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', vis);
+      }
+    });
+
+    document.getElementById('toggle-l7-outline').addEventListener('change', (e) => {
+      const vis = e.target.checked ? 'visible' : 'none';
+      for (const id of l7OutlineLayerIds) {
+        if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', vis);
+      }
+    });
+
+    document.getElementById('toggle-l11-outline').addEventListener('change', (e) => {
+      const vis = e.target.checked ? 'visible' : 'none';
+      for (const id of l11OutlineLayerIds) {
         if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', vis);
       }
     });
@@ -731,6 +811,48 @@
     document.getElementById('jump-nc').addEventListener('click', () => map.flyTo({ center: [-78.8, 35.6], zoom: 8.5 }));
     document.getElementById('jump-af').addEventListener('click', () => map.flyTo({ center: [22, 0], zoom: 5.5 }));
     document.getElementById('jump-sa').addEventListener('click', () => map.flyTo({ center: [-60, -4], zoom: 5.5 }));
+
+    // Middle mouse button (wheel press) panning without affecting left-click selection
+    const mapCanvas = map.getCanvas();
+    let isMiddlePanning = false;
+    let lastPanX = 0;
+    let lastPanY = 0;
+
+    mapCanvas.addEventListener('mousedown', (e) => {
+      if (e.button !== 1) return;
+      e.preventDefault(); // Stops browser autoscroll / middle-click paste
+      map.stop();         // Immediately cancels any active flyTo/inertia
+      isMiddlePanning = true;
+      lastPanX = e.clientX;
+      lastPanY = e.clientY;
+    });
+
+    mapCanvas.addEventListener('auxclick', (e) => {
+      if (e.button === 1) e.preventDefault();
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!isMiddlePanning) return;
+      if ((e.buttons & 4) === 0) {
+        isMiddlePanning = false;
+        return;
+      }
+      const dx = lastPanX - e.clientX;
+      const dy = lastPanY - e.clientY;
+      lastPanX = e.clientX;
+      lastPanY = e.clientY;
+      if (dx !== 0 || dy !== 0) {
+        map.panBy([dx, dy], { animate: false });
+      }
+    });
+
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 1) isMiddlePanning = false;
+    });
+
+    window.addEventListener('blur', () => {
+      isMiddlePanning = false;
+    });
   </script>
 </body>
 </html>
