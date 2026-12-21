@@ -151,6 +151,7 @@
 
     const NO_MATCH_FILTER = ['==', ['get', 'min_w'], -1];
     const NO_MATCH_BASIN_FILTER = ['==', ['get', 'max_w'], -1];
+
     const baseLayerIds = [];
     const upLayerIds = [];
     const downLayerIds = [];
@@ -220,22 +221,25 @@
       'line-color': '#16a34a',
       'line-width': [
         'interpolate', ['linear'], ['zoom'],
-        2, 0.5,
-        6, 1.0,
-        10, 1.5
+        2, 0.6,
+        5, 1.5,
+        8, 3.0,
+        11, 4.5,
+        14, 6.0
       ],
-      'line-opacity': 0.75
+      'line-opacity': 0.8
     };
 
     const L7_OUTLINE_PAINT = {
       'line-color': '#7c3aed',
       'line-width': [
         'interpolate', ['linear'], ['zoom'],
-        5, 0.6,
-        8, 1.0,
-        12, 1.4
+        5, 0.8,
+        7, 1.6,
+        10, 2.8,
+        13, 4.0
       ],
-      'line-opacity': 0.75
+      'line-opacity': 0.8
     };
 
     const L11_OUTLINE_PAINT = {
@@ -587,33 +591,33 @@
 
       const { min_w, max_w, l5, l7, clickedBasinDirectly } = lastClicked;
 
-      // L5 and L7 include min_w (matches your QGIS query)
-   const rangeFilter = [
-     'all',
-     ['>', ['get', 'min_w'], 0],
-     ['>=', ['get', 'min_w'], min_w],
-     ['<=', ['get', 'min_w'], max_w]
-   ];
+      // L5 and L7 include min_w (matches QGIS query)
+      const rangeFilter = [
+        'all',
+        ['>', ['get', 'min_w'], 0],
+        ['>=', ['get', 'min_w'], min_w],
+        ['<=', ['get', 'min_w'], max_w]
+      ];
 
-   // L11 PMTiles only stores pid and max_w (no min_w field)
-   const rangeFilterL11 = [
-     'all',
-     ['>', ['get', 'max_w'], 0],
-     ['>=', ['get', 'max_w'], min_w],
-     ['<=', ['get', 'max_w'], max_w]
-   ];
+      // L11 PMTiles only stores pid and max_w (no min_w field)
+      const rangeFilterL11 = [
+        'all',
+        ['>', ['get', 'max_w'], 0],
+        ['>=', ['get', 'max_w'], min_w],
+        ['<=', ['get', 'max_w'], max_w]
+      ];
 
-   // Diagnostic test mode: ignore L5/L7 parent filters and draw matching L11 directly
-   if (document.getElementById('toggle-flat-l11').checked && !clickedBasinDirectly) {
-     if (min_w > 0 && max_w > 0) {
-       for (const id of l11UpLayerIds) {
-         if (map.getLayer(id)) map.setFilter(id, rangeFilterL11);
-       }
-       lastClicked.basinStatus = 'TEST: Flat L11 only (all regions, pid ignored)';
-     }
-     updateInfoBox();
-     return;
-   }
+      // Diagnostic test mode: ignore L5/L7 parent filters and draw matching L11 directly
+      if (document.getElementById('toggle-flat-l11').checked && !clickedBasinDirectly) {
+        if (min_w > 0 && max_w > 0) {
+          for (const id of l11UpLayerIds) {
+            if (map.getLayer(id)) map.setFilter(id, rangeFilterL11);
+          }
+          lastClicked.basinStatus = 'TEST: Flat L11 only (all regions, pid ignored)';
+        }
+        updateInfoBox();
+        return;
+      }
 
       // Case 1: Clicked an L5 basin directly (no stream clicked) -> show L5 at all zooms
       if (clickedBasinDirectly && l5) {
@@ -668,7 +672,7 @@
           map.setFilter(l11LayerId, [
             'all',
             ['==', ['get', 'pid'], l7.id],
-            rangeFilter
+            rangeFilterL11
           ]);
         }
         lastClicked.basinStatus = `Nested: L11(in C7) + L7(in C5) + L5(upstream)`;
@@ -738,7 +742,7 @@
 
       const z = map.getZoom();
 
-      function inspectTier(label, srcId, sourceLayer, targetPid, expectPid) {
+      function inspectTier(label, srcId, sourceLayer, targetPid, expectPid, rangeField = 'min_w') {
         if (!map.getSource(srcId)) {
           return `<div><b>${label}:</b> source not found</div>`;
         }
@@ -752,7 +756,7 @@
         }
 
         const seenLoaded = new Set();
-        const seenMin = new Set();
+        const seenRange = new Set();
         const seenPidExact = new Set();
         const seenPidText = new Set();
         const seenBoth = new Set();
@@ -765,9 +769,9 @@
           const k = p.id != null ? String(p.id) : `row_${fallbackIdx++}`;
           seenLoaded.add(k);
 
-          const mw = Number(p.min_w);
-          const inRange = Number.isFinite(mw) && mw > 0 && mw >= min_w && mw <= max_w;
-          if (inRange) seenMin.add(k);
+          const rv = Number(p[rangeField]);
+          const inRange = Number.isFinite(rv) && rv > 0 && rv >= min_w && rv <= max_w;
+          if (inRange) seenRange.add(k);
 
           if (expectPid && targetPid != null) {
             const exact = p.pid === targetPid;
@@ -778,7 +782,7 @@
           }
         }
 
-        let line = `<div><b>${label}:</b> ${seenLoaded.size} loaded | <b>min_w match:</b> ${seenMin.size}`;
+        let line = `<div><b>${label}:</b> ${seenLoaded.size} loaded | <b>${rangeField} match:</b> ${seenRange.size}`;
         if (expectPid && targetPid != null) {
           line += ` | <b>pid==${targetPid}:</b> ${seenPidExact.size}`;
           if (seenPidText.size !== seenPidExact.size) {
@@ -809,7 +813,7 @@
         : null;
 
       if (regCode) {
-        rows.push(inspectTier(`L11-${regCode}`, `src-basins-l11-${regCode}`, 'basins_l11', l7 ? l7.id : null, true));
+        rows.push(inspectTier(`L11-${regCode}`, `src-basins-l11-${regCode}`, 'basins_l11', l7 ? l7.id : null, true, 'max_w'));
       } else {
         rows.push('<div><b>L11:</b> no region matched L5/L7 ID</div>');
       }
